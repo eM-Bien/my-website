@@ -47,7 +47,7 @@
   text-align: center;
   pointer-events: none;
   color: #f4e6ff;
-  font-family: var(--font-display), Georgia, serif;
+  font-family: var(--font-display), Arial, sans-serif;
   --sink: 0%;
 }
 
@@ -56,7 +56,7 @@
   /* Skala napędzana głównie przez vw, żeby napis trzymał tę samą proporcję
      do drzewa na każdym ekranie. Sufit 11rem chroni przed absurdem na 4K. */
   font-size: clamp(3rem, 0.5rem + 11vw, 11rem);
-  font-weight: 300;
+  font-weight: 800;
   /* Przy tym stopniu 0.18em rozjeżdżało napis poza kadr – w dużych
      rozmiarach światło międzyliterowe i tak wygląda na większe. */
   letter-spacing: 0.1em;

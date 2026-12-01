@@ -130,15 +130,19 @@ const TITLE_OUT = 0.10;        // progress, przy którym tytuł jest już schowa
  * scenę drugi raz od spodu, więc odbicie w wodzie wychodzi samo.
  */
 const TITLE = {
-  width: 3.1,       // szerokość napisu (× rozmiar drzewa); rośnie z trackingiem, bo inaczej litery maleją
+  width: 1.9,       // szerokość najdłuższej linijki (× rozmiar drzewa); rośnie z trackingiem, bo inaczej litery maleją
+  leading: 0.95,    // odstęp między linijkami (× wysokość fontu)
   dist: 0.42,       // jak daleko ZA osią drzewa, w stronę od kamery (× rozmiar drzewa)
-  lift: -0.4,       // dolna krawędź względem tafli (× wysokość napisu); ujemne = w wodzie
+  side: 1.15,       // przesunięcie środka napisu w LEWO kadru (× rozmiar drzewa); kadr i tak go przytnie
+  margin: 0.05,     // minimalny odstęp od lewej krawędzi ekranu (ułamek szerokości)
+  maxScreen: 0.45,  // napis zajmuje najwyżej tyle szerokości ekranu; węższy ekran = mniejszy napis
+  lift: 0.12,       // dolna krawędź napisu względem tafli (× wysokość napisu); ujemne = w wodzie
   rise: 2200,       // ms wynurzania na starcie
   color: '#ffffff',
   glow: 'rgba(255, 255, 255, 0.45)',
   font: '--font-title',   // zmienna CSS z layout.tsx; zapas: --font-display
-  weight: 400,
-  tracking: 0.18,   // światło międzyliterowe w em
+  weight: 800,
+  tracking: 0.06,   // światło międzyliterowe w em; gruby grotesk nie potrzebuje dużego
 };
 
 /**
@@ -151,19 +155,33 @@ const LAYER_OCCLUDER = 1;   // pień, gałęzie, pagórek: tylko głębia, bez k
 const LAYER_TITLE = 2;      // napis: rysowany po composite
 
 /**
- * Napis wypalony na canvasie 2D. Font bierzemy ze zmiennej CSS, bo next/font
- * nadaje mu zahaszowaną nazwę rodziny – "Cormorant Garamond" w ctx.font
- * trafiłoby w pustkę i dostalibyśmy Georgię.
+ * Łamanie tytułu na linijki. Kilka słów – każde w osobnej linii; jedno długie
+ * słowo – na pół (PORTFOLIO → PORT / FOLIO).
  */
-function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number } {
+function titleLines(text: string): string[] {
+  const words = text.trim().split(/\s+/);
+  if (words.length > 1) return words;
+  const word = words[0];
+  if (word.length < 7) return [word];
+  const cut = Math.floor(word.length / 2);
+  return [word.slice(0, cut), word.slice(cut)];
+}
+
+/**
+ * Napis wypalony na canvasie 2D. Font bierzemy ze zmiennej CSS, bo next/font
+ * nadaje mu zahaszowaną nazwę rodziny – "Unbounded" w ctx.font
+ * trafiłoby w pustkę i dostalibyśmy Arial.
+ */
+function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number; textFrac: number } {
   const PX = 256;
   const css = getComputedStyle(document.documentElement);
   const family =
     css.getPropertyValue(TITLE.font).trim() ||
     css.getPropertyValue('--font-display').trim() ||
-    'Georgia, serif';
+    'Arial, sans-serif';
   const font = `${TITLE.weight} ${PX}px ${family}`;
-  const upper = text.toUpperCase();
+  const lines = titleLines(text.toUpperCase());
+  const LINE_H = PX * TITLE.leading;
 
   const c = document.createElement('canvas');
   const ctx = c.getContext('2d') as CanvasRenderingContext2D & { letterSpacing?: string };
@@ -174,27 +192,33 @@ function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number 
   };
 
   setFont();
-  const w = Math.ceil(ctx.measureText(upper).width + PX * 0.8);
-  const h = Math.ceil(PX * 1.5);
+  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const w = Math.ceil(widest + PX * 0.8);
+  const textH = Math.ceil(LINE_H * (lines.length - 1) + PX * 1.5);
+  // Napis nad wodą: zamiast podnosić płaszczyznę, dokładamy pusty pas pod
+  // tekstem. Dolna krawędź płaszczyzny zostaje na tafli, więc zatapianie
+  // (uSink) dalej ucina napis równo na linii wody, a nie w powietrzu.
+  const pad = Math.ceil(textH * Math.max(TITLE.lift, 0));
+  const h = textH + pad;
   c.width = w;
   c.height = h;
   setFont();   // zmiana rozmiaru canvasu zeruje cały stan kontekstu
 
-  ctx.textAlign = 'center';
+  ctx.textAlign = 'left';   // linijki wyrównane do lewej
   ctx.textBaseline = 'middle';
   ctx.shadowColor = TITLE.glow;
   ctx.shadowBlur = PX * 0.3;
   ctx.fillStyle = TITLE.color;
-  // letterSpacing dokłada odstęp także ZA ostatnią literą, więc textAlign
-  // center wyśrodkowuje napis razem z tym pustym ogonem – kompensujemy.
-  const cx = w / 2 + (PX * TITLE.tracking) / 2;
-  ctx.fillText(upper, cx, h / 2);
-  ctx.fillText(upper, cx, h / 2);   // drugi raz – poświata się dokłada
+  const x = PX * 0.4;
+  const top = textH / 2 - (LINE_H * (lines.length - 1)) / 2;
+  for (let pass = 0; pass < 2; pass++) {   // drugi przebieg – poświata się dokłada
+    lines.forEach((l, i) => ctx.fillText(l, x, top + i * LINE_H));
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;   // napis stoi pod kątem do kamery, bez tego się rozmywa
-  return { tex, aspect: w / h };
+  return { tex, aspect: w / h, textFrac: textH / h };
 }
 
 /**
@@ -337,29 +361,50 @@ const COMPOSITE_FRAG = `
   uniform float uStrength;
   uniform float uSplit;
   uniform float uInk;
-  uniform float uSub;
+  uniform float uLine;   // linia wody w kadrze (0 = dół, 1 = góra); <0 = brak
+  uniform float uTime;
   varying vec2 vUv;
+
+  // Falująca linia wody. Ta sama formuła w shaderze nieba – muszą się
+  // pokrywać co do piksela.
+  float waterline(vec2 uv, float base, float t) {
+    return base
+      + 0.012 * sin(uv.x * 18.0 + t * 2.1)
+      + 0.006 * sin(uv.x * 43.0 - t * 3.3);
+  }
+
   void main() {
+    // ── linia wody: wjeżdża od dołu kadru do góry, pod nią jesteśmy pod wodą
+    float line = waterline(vUv, uLine, uTime);
+    float under = smoothstep(line + 0.003, line - 0.003, vUv.y);
+
+    // ── smuga od kursora + refrakcja pod wodą (obraz lekko drży)
     vec2 flow = texture2D(tFlow, vUv).xy;
     vec2 off = flow * uStrength;
-    // kanały rozjeżdżają się tym mocniej, im szybciej szedł kursor –
-    // to daje atramentowy refleks na krawędzi smugi
+    off += vec2(sin(vUv.y * 26.0 + uTime * 1.6), cos(vUv.x * 22.0 + uTime * 1.2)) * 0.0035 * under;
     float k = length(flow) * uSplit;
     float r = texture2D(tScene, vUv + off * (1.0 + k)).r;
     vec4  g = texture2D(tScene, vUv + off);
     float b = texture2D(tScene, vUv + off * (1.0 - k)).b;
     vec3 col = vec3(r, g.g, b);
-
-    // Samo przesuwanie UV jest tu prawie niewidoczne: niebo to gładki gradient
-    // PIONOWY, więc przesunięcie w poziomie nie zmienia ani jednego piksela.
-    // Smuga musi więc także rozjaśniać, nie tylko wyginać.
     col += vec3(0.34, 0.20, 0.46) * smoothstep(0.0, 1.0, length(flow)) * uInk;
 
-    // Pod wodą: chłodniejszy, ciemniejszy tint i winieta – światło nie
-    // dociera do brzegów kadru.
+    // ── pod linią: chłodniejszy tint, winieta, smugi światła z góry
     vec3 tinted = col * vec3(0.62, 0.66, 0.95);
     float vig = 1.0 - 0.55 * smoothstep(0.35, 1.0, length(vUv - 0.5) * 1.6);
-    col = mix(col, tinted * vig, uSub);
+    float rays = pow(max(0.0, sin(vUv.x * 9.0 + vUv.y * 2.0 + uTime * 0.35)), 8.0)
+               + 0.7 * pow(max(0.0, sin(vUv.x * 14.0 - vUv.y * 3.0 - uTime * 0.27 + 1.7)), 10.0);
+    rays *= smoothstep(0.1, 0.9, vUv.y);   // z góry, gasną ku dołowi
+    vec3 wet = tinted * vig + vec3(0.55, 0.45, 0.8) * rays * 0.07;
+    col = mix(col, wet, under);
+
+    // ── menisk: jasna kreska na samej linii, tylko gdy linia jest w kadrze
+    float inFrame = step(-0.05, uLine) * step(uLine, 1.05);
+    float edge = exp(-abs(vUv.y - line) * 260.0);
+    col += vec3(0.85, 0.9, 1.0) * edge * 0.45 * inFrame;
+
+    // ── "łyk": krótkie przyciemnienie, gdy linia jest w połowie kadru
+    col *= 1.0 - 0.2 * sin(clamp(uLine, 0.0, 1.0) * 3.14159);
 
     gl_FragColor = vec4(col, g.a);
   }`;
@@ -416,7 +461,16 @@ const SKY_FRAG = `
   uniform float uSub;        // 0 = nad wodą, 1 = pod
   uniform float uHorizon;    // linia horyzontu w kadrze (0 = dół, 1 = góra)
   uniform float uHide;       // 1 = tafla schowana: pod horyzontem ma być toń
+  uniform float uLine;       // linia wody w kadrze – ta sama co w composite
+  uniform float uTime;
   varying vec2 vUv;
+
+  float waterline(vec2 uv, float base, float t) {
+    return base
+      + 0.012 * sin(uv.x * 18.0 + t * 2.1)
+      + 0.006 * sin(uv.x * 43.0 - t * 3.3);
+  }
+
   void main() {
     // Wycinek gradientu widoczny przez sticky stage. Liczony z realnej
     // wysokości sekcji, więc zmiana 420vh w CSS nie rozjeżdża nieba.
@@ -435,7 +489,11 @@ const SKY_FRAG = `
     // (tuż przed przejściem kamery) – inaczej przez te klatki widać przez
     // dziurę po wodzie jasne niebo. Po zanurzeniu uSub kryje cały kadr.
     float belowH = smoothstep(uHorizon + 0.006, uHorizon - 0.02, vUv.y);
-    c = mix(c, water, max(uSub, belowH * uHide));
+    // Pod linią wody z composite niebo też jest tonią – inaczej przez
+    // przezroczyste miejsca prześwitywałoby różowe niebo pod wodą.
+    float line = waterline(vUv, uLine, uTime);
+    float underLine = smoothstep(line + 0.003, line - 0.003, vUv.y);
+    c = mix(c, water, max(max(uSub, belowH * uHide), underLine));
     gl_FragColor = vec4(c, 1.0);
   }`;
 
@@ -661,6 +719,11 @@ export default function TreeScene({
     let fitSize = 10;   // większy z wymiarów: szerokość vs wysokość
     let points: THREE.Points | null = null;
     let titleMesh: THREE.Mesh | null = null;
+    // wymiary napisu i jego dolna krawędź – do dopasowania do kadru co klatkę
+    let titleW = 0;
+    let titleH = 0;
+    let titleBottom = 0;
+    const titleProbe = new THREE.Vector3();
     let titleMat: THREE.ShaderMaterial | null = null;
     let titleTex: THREE.Texture | null = null;
     let waterMat: THREE.ShaderMaterial | null = null;
@@ -760,6 +823,8 @@ export default function TreeScene({
           uSub: { value: 0 },
           uHorizon: { value: 0.5 },
           uHide: { value: 0 },
+          uLine: { value: -0.15 },
+          uTime: { value: 0 },
         },
         depthTest: false,
         depthWrite: false,
@@ -788,7 +853,8 @@ export default function TreeScene({
           uStrength: { value: FLUID.strength },
           uSplit: { value: FLUID.split },
           uInk: { value: FLUID.ink },
-          uSub: { value: 0 },
+          uLine: { value: -0.15 },
+          uTime: { value: 0 },
         },
         depthTest: false,
         depthWrite: false,
@@ -1441,11 +1507,11 @@ export default function TreeScene({
             surfaceMesh = surface;
 
             // ── tytuł ──────────────────────────────────────────────────
-            // Czekamy na font: Cormorant dochodzi asynchronicznie, a canvas
+            // Czekamy na font: Unbounded dochodzi asynchronicznie, a canvas
             // 2D wypaliłby napis tym, co akurat jest pod ręką.
             document.fonts.ready.then(() => {
               if (disposed) return;
-              const { tex, aspect } = titleTexture(title);
+              const { tex, aspect, textFrac } = titleTexture(title);
               titleTex = tex;
               const tw = fitSize * TITLE.width;
               const th = tw / aspect;
@@ -1479,7 +1545,11 @@ export default function TreeScene({
                 side: THREE.DoubleSide,   // Reflector patrzy od spodu
               });
               titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), titleMat);
-              titleMesh.position.y = waterY + th * (0.5 + TITLE.lift);
+              // lift > 0 załatwia pusty pas w teksturze; tu tylko zanurzenie
+              titleW = tw;
+              titleH = th;
+              titleBottom = waterY + th * Math.min(TITLE.lift, 0) * textFrac;
+              titleMesh.position.y = titleBottom + th * 0.5;
               titleMesh.renderOrder = 1;
               // Warstwa 0 zostaje: kamera Reflectora widzi tylko ją i tylko tak
               // napis trafi do odbicia. Warstwa TITLE – do osobnego przebiegu.
@@ -1977,13 +2047,19 @@ export default function TreeScene({
       const diveT = Math.min(overscroll / DIVE.screens, 1);
       const dive = diveT * diveT * (3 - 2 * diveT);
       let sub = 0;
+      let lineP = 0;   // 0 = linia wody pod kadrem, 1 = nad kadrem (cały ekran pod wodą)
       if (dive > 0 && heroSize > 0) {
         const targetY = heroWaterY - DIVE.depth * fitSize;
         camera.position.y += (targetY - camera.position.y) * dive;
+        // Linia wody przechodzi przez kadr, gdy kamera jest w pasie ±pół
+        // DIVE.cross wokół tafli. Przy samym przejściu kamera kołysze się
+        // na fali – wygasza się na obu końcach pasa.
+        const band = DIVE.cross * heroSize;
+        lineP = Math.min(Math.max((heroWaterY + 0.5 * band - camera.position.y) / band, 0), 1);
+        camera.position.y += Math.sin(now * 0.0022) * 0.06 * heroSize * Math.sin(lineP * Math.PI);
         lookAtV.y = camera.position.y;
-        // 0 → 1 w cienkiej warstwie wokół tafli: przejście ma być skokiem,
-        // nie powolnym ciemnieniem od połowy drogi
-        sub = Math.min(Math.max((heroWaterY - camera.position.y) / (DIVE.cross * heroSize), 0), 1);
+        // mgła i tint 3D: 0 na tafli, pełne DIVE.cross pod nią
+        sub = Math.min(Math.max((heroWaterY - camera.position.y) / band, 0), 1);
       }
       murk.density = (sub * DIVE.murk) / fitSize;
 
@@ -2095,9 +2171,34 @@ export default function TreeScene({
         const cx = camera.position.x;
         const cz = camera.position.z;
         const cd = Math.hypot(cx, cz) || 1;
-        titleMesh.position.x = (-cx / cd) * TITLE.dist * fitSize;
-        titleMesh.position.z = (-cz / cd) * TITLE.dist * fitSize;
+        // lewo kadru = (-dz, 0, dx), prostopadle do kierunku na kamerę
+        const dx = cx / cd;
+        const dz = cz / cd;
+        let px = -dx * TITLE.dist * fitSize - dz * TITLE.side * fitSize;
+        let pz = -dz * TITLE.dist * fitSize + dx * TITLE.side * fitSize;
         titleMesh.rotation.y = Math.atan2(cx, cz);
+
+        // Dopasowanie do kadru: rzutujemy lewą i prawą krawędź napisu na
+        // ekran. Za szeroki – zmniejszamy; wystaje z lewej – przesuwamy w prawo.
+        camera.updateMatrixWorld();
+        const midY = titleBottom + titleH * 0.5;
+        const half = titleW * 0.5;
+        const ndcX = (ox: number, oz: number) =>
+          titleProbe.set(ox, midY, oz).project(camera).x;
+        const ndcL = ndcX(px - dz * half, pz + dx * half);
+        const ndcR = ndcX(px + dz * half, pz - dx * half);
+        const span = Math.max(ndcR - ndcL, 1e-4);
+        const s = Math.min(1, TITLE.maxScreen * 2 / span);
+        const ndcC = (ndcL + ndcR) * 0.5;
+        const left = ndcC - (ndcC - ndcL) * s;
+        const limit = -1 + TITLE.margin * 2;
+        if (left < limit) {
+          const shift = ((limit - left) / span) * titleW;   // ndc → jednostki świata
+          px += dz * shift;
+          pz -= dx * shift;
+        }
+        titleMesh.scale.setScalar(s);
+        titleMesh.position.set(px, titleBottom + titleH * 0.5 * s, pz);
 
         // wynurzanie na starcie, potem zatapianie, gdy rusza orbita
         const t = Math.min(Math.max(main / TITLE_OUT, 0), 1);
@@ -2142,10 +2243,15 @@ export default function TreeScene({
       if (fluid && sceneRT && flowRead && flowWrite && quad && quadScene && quadCam && skyMat && flowMat && compMat) {
         // 1. niebo + scena do tekstury
         skyMat.uniforms.uScroll.value = smooth;
+        const lineUv = -0.15 + lineP * 1.3;   // od pod-kadrem do nad-kadrem
+        const timeS = (now - t0) / 1000;
         skyMat.uniforms.uSub.value = sub;
         skyMat.uniforms.uHorizon.value = horizon;
         skyMat.uniforms.uHide.value = hide;
-        compMat.uniforms.uSub.value = sub;
+        skyMat.uniforms.uLine.value = lineUv;
+        skyMat.uniforms.uTime.value = timeS;
+        compMat.uniforms.uLine.value = lineUv;
+        compMat.uniforms.uTime.value = timeS;
         renderer.setRenderTarget(sceneRT);
         renderer.clear();
         quad.material = skyMat;

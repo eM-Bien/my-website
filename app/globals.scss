@@ -20,9 +20,7 @@
 }
 
 body {
-  // Georgia jako zapas: gdyby Cormorant nie doszedł, chcemy zostać przy
-  // szeryfie, a nie spaść na bezszeryfowy systemowy i zgubić cały ton.
-  font-family: var(--font-display), Georgia, "Times New Roman", serif;
+  font-family: var(--font-display), Arial, sans-serif;
   background:
   radial-gradient(circle at 50% 15%, #1D66BD 0%, transparent 35%),
   linear-gradient(

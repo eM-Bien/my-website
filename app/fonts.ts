@@ -1,4 +1,4 @@
-import { Cinzel_Decorative, Cormorant_Garamond, Inter, Montserrat } from "next/font/google";
+import { Inter, Montserrat, Unbounded } from "next/font/google";
 
 /**
  * Fonty w jednym miejscu, bo root layouty są dwa – (site) i (lab) – i oba
@@ -6,19 +6,16 @@ import { Cinzel_Decorative, Cormorant_Garamond, Inter, Montserrat } from "next/f
  * modułu, więc to nie może być funkcja.
  */
 
-/** Cormorant Garamond – kruchy szeryf; został na body. */
-const display = Cormorant_Garamond({
+/** Unbounded – szeroki, gruby grotesk; główny font portfolio. Font zmienny 200–900. */
+const display = Unbounded({
   variable: "--font-display",
   subsets: ["latin", "latin-ext"], // latin-ext = polskie ą, ę, ś, ż
-  weight: ["300", "400", "500", "600"],
-  style: ["normal", "italic"],
 });
 
-/** Cinzel Decorative – tylko tytuł w scenie 3D. Nie ma odmiany 300. */
-const title = Cinzel_Decorative({
+/** Tytuł w scenie 3D – ten sam Unbounded, osobna zmienna zostaje na wypadek zmiany. */
+const title = Unbounded({
   variable: "--font-title",
   subsets: ["latin", "latin-ext"],
-  weight: ["400", "700"],
 });
 
 /** Montserrat – podpisy i bloki tekstu. Font zmienny, cała oś 100–900. */
