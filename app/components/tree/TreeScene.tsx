@@ -170,8 +170,25 @@ const WATER_WAVE = {
   speed: 0.12,    // tempo
 };
 // Góry: walec z teksturą dookoła sceny, u podstawy schowany za wodą.
-const MOUNTAIN_H = 3.0;     // wysokość × wysokość drzewa
-const MOUNTAIN_REPEAT = 7;  // ile lustrzanych powtórzeń dookoła
+const MOUNTAIN_H = 3.0;     // wysokość × wysokość drzewa (wersja z teksturą)
+const MOUNTAIN_REPEAT = 7;  // ile lustrzanych powtórzeń dookoła (wersja z teksturą)
+/**
+ * Góry 3D: pierścień z Blendera (public/scene/mountains.glb, promień 1 =
+ * horyzont, trzy pasma szczytów). Cieniowanie w kodzie, nie w pliku:
+ * kolor z palety, mgła do horyzontu, krawędzie od strony księżyca. Brak
+ * pliku = walec z teksturą jak dotąd.
+ */
+const MOUNTAINS_3D = {
+  enabled: true,
+  src: '/scene/mountains.glb',
+  height: 1.0,       // mnożnik wysokości (1 = jak w pliku)
+  rotate: 0.6,       // obrót dookoła (rad) – ustawia, który szczyt stoi za drzewem
+  fog: 0.35,         // ile gór tonie w mgle przy horyzoncie (0 = czyste)
+  moonRim: 1.2,      // podświetlenie krawędzi od księżyca
+  lift: 1.9,         // ogólna jasność (1 = kolory palety bez zmian)
+  sky: 0.45,         // ile światła z góry (nieba) łapią szczyty i zbocza
+  depth: 0.8,        // rozwarstwienie pasm: bliższe ciemniejsze, dalsze jaśniejsze i w mgle
+};
 // Chmury: drugi walec za górami, kształt liczony szumem w shaderze.
 const CLOUD_H = 3.2;        // wysokość × wysokość drzewa
 const CLOUD_COVER = 0.42;   // próg szumu: niżej = więcej chmur
@@ -887,6 +904,8 @@ export default function TreeScene({
     let heroSize = 0;
     let heroWaterY = 0;
     let moonBillboards: THREE.Object3D[] = [];
+    let mountainMat: THREE.ShaderMaterial | null = null;
+    let mountainsTex: THREE.Mesh | null = null;
     let backdrop: THREE.Mesh | null = null;
     let backdropMat: THREE.ShaderMaterial | null = null;
     let backdropDist = 0;
@@ -1510,6 +1529,83 @@ export default function TreeScene({
             // ma w teksturze wpisaną mgłę w kolorze wody.
             if (!BACKDROP.enabled) {
               const mR2 = waterR * 0.5 * 0.96;
+              if (MOUNTAINS_3D.enabled) {
+                // Pierścień z Blendera. Wczytywany osobno – nie blokuje sceny;
+                // do czasu wczytania (i przy braku pliku) stoi walec niżej.
+                mountainMat = new THREE.ShaderMaterial({
+                  uniforms: {
+                    uInk: { value: new THREE.Color(PALETTE.inkDeep) },
+                    uMid: { value: new THREE.Color(PALETTE.inkMid) },
+                    uHaze: { value: new THREE.Color(PALETTE.inkHaze) },
+                    uMoonCol: { value: new THREE.Color(MOON_COLOR) },
+                    uMoonDir: { value: new THREE.Vector3(0, 0.3, -1) },
+                    uMoonVis: { value: 1 },
+                    uFog: { value: MOUNTAINS_3D.fog },
+                    uRim: { value: MOUNTAINS_3D.moonRim },
+                    uLift: { value: MOUNTAINS_3D.lift },
+                    uSky: { value: MOUNTAINS_3D.sky },
+                    uDepth: { value: MOUNTAINS_3D.depth },
+                    uR: { value: mR2 },
+                    uSkyCol: { value: new THREE.Color(PALETTE.cyanSoft) },
+                    uH: { value: mR2 * 0.2 * MOUNTAINS_3D.height },
+                    uWaterY: { value: waterY },
+                  },
+                  vertexShader: `
+                    varying vec3 vN, vW;
+                    void main() {
+                      vec4 w = modelMatrix * vec4(position, 1.0);
+                      vW = w.xyz;
+                      vN = normalize(mat3(modelMatrix) * normal);
+                      gl_Position = projectionMatrix * viewMatrix * w;
+                    }`,
+                  fragmentShader: `
+                    uniform vec3 uInk, uMid, uHaze, uMoonCol, uMoonDir;
+                    uniform float uMoonVis, uFog, uRim, uH, uWaterY, uLift, uSky, uDepth, uR;
+                    uniform vec3 uSkyCol;
+                    varying vec3 vN, vW;
+                    void main() {
+                      vec3 n = normalize(vN);
+                      // wysokość nad wodą → jaśniejsze szczyty; zbocza od góry jaśniejsze
+                      float h = clamp((vW.y - uWaterY) / uH, 0.0, 1.0);
+                      float up = n.y * 0.5 + 0.5;
+                      vec3 col = mix(uInk, uMid, h * 0.6 + up * 0.4) * uLift;
+                      // światło nieba z góry: grzbiety i szczyty łapią zimny poblask,
+                      // bez tego cały pierścień był jednolicie ciemny
+                      col += uSkyCol * pow(up, 2.0) * (0.25 + 0.75 * h) * uSky * 0.4;
+                      // kierunkowe od księżyca: zbocza zwrócone do niego łapią jego kolor
+                      float ml = max(dot(n, normalize(uMoonDir)), 0.0);
+                      col += uMoonCol * pow(ml, 2.5) * 0.35 * uRim * uMoonVis;
+                      // Rozwarstwienie: plik ma trzy pasma na promieniach ~0.85 /
+                      // 0.90 / 0.95. Perspektywa powietrzna – bliższe pasmo ciemne
+                      // i kontrastowe, dalsze jaśniejsze, bardziej w mgle. Tak
+                      // czytasz, że to kilka łańcuchów, nie jedna ściana.
+                      float r = length(vW.xz) / uR;             // 0.7..1.02
+                      float far = smoothstep(0.80, 0.98, r);
+                      col = mix(col * (1.0 - 0.35 * uDepth), mix(col, uHaze, 0.55 * uDepth) * (1.0 + 0.35 * uDepth), far);
+                      // mgła: im niżej i dalej, tym bardziej w kolorze mgiełki
+                      float fog = (1.0 - h) * uFog * (0.6 + 0.4 * far);
+                      col = mix(col, uHaze, fog);
+                      gl_FragColor = vec4(col, 1.0);
+                    }`,
+                  fog: false,
+                });
+                const loader = new GLTFLoader();
+                loader.setDRACOLoader(draco);
+                loader.load(MOUNTAINS_3D.src, (g: { scene: THREE.Group }) => {
+                  if (disposed) return;
+                  let geo: THREE.BufferGeometry | null = null;
+                  g.scene.traverse((o: THREE.Object3D) => { const m = o as THREE.Mesh; if (m.isMesh && !geo) geo = m.geometry; });
+                  if (!geo || !mountainMat) return;
+                  const ring = new THREE.Mesh(geo, mountainMat);
+                  ring.scale.set(mR2, mR2 * MOUNTAINS_3D.height, mR2);   // promień 1 w pliku = horyzont
+                  ring.position.y = waterY;
+                  ring.rotation.y = MOUNTAINS_3D.rotate;
+                  ring.renderOrder = -1;
+                  ring.frustumCulled = false;
+                  root.add(ring);
+                  if (mountainsTex) mountainsTex.visible = false;   // walec już niepotrzebny
+                });
+              }
               const mTex = new THREE.TextureLoader().load('/scene/mountains.webp');
               mTex.colorSpace = THREE.SRGBColorSpace;
               mTex.wrapS = THREE.MirroredRepeatWrapping;
@@ -1532,6 +1628,7 @@ export default function TreeScene({
               mountains.rotation.y = Math.PI / MOUNTAIN_REPEAT * 0.5;
               mountains.renderOrder = -1;   // po gwiazdach, przed wodą
               root.add(mountains);
+              mountainsTex = mountains;
               // Chmury: walec o włos większy, wyżej. Zamiast tekstury —
               // szum fbm w shaderze. Próbkowany po okręgu w przestrzeni
               // szumu, więc jest okresowy dookoła bez żadnego szwu, a czas
@@ -1790,12 +1887,27 @@ export default function TreeScene({
                 blending: THREE.AdditiveBlending,
               });
               const halo = new THREE.Mesh(new THREE.PlaneGeometry(moonR * 7, moonR * 7), haloMat);
-              moonDist = mR2 * 1.04;
-              const moonY = waterY + mH2 * 0.5 + moonR * (2.0 * MOON_ELEV - 1.0);
+              // Cały za górami: pierścień sięga promienia 1.02·mR2, a kula ma
+              // własny promień – środek musi stać dalej o cały ten promień,
+              // inaczej przód kuli wchodzi w pasmo i góry ją przecinają.
+              // Odsunięcie kompensujemy skalą, żeby rozmiar w kadrze został.
+              // Uwaga na sprzężenie: skala rośnie z odległością, więc rośnie
+              // też promień – przód kuli = d − R·(d/near). Warunek
+              // przód ≥ L daje d ≥ L / (1 − R/near). Poprzednia wersja
+              // liczyła odsunięcie dla promienia sprzed skalowania i kula
+              // dalej wchodziła w chmury i góry.
+              const near = mR2 * 1.04;
+              const blobR = moonR * (BLOB.enabled ? BLOB.scale : 1);
+              const L = mR2 * 1.02 * 1.06;                 // za walcem chmur, z zapasem
+              moonDist = L / Math.max(1 - blobR / near, 0.3);
+              const far = moonDist / near;
+              moon.scale.multiplyScalar(far);
+              halo.scale.multiplyScalar(far);
+              const moonY = waterY + mH2 * 0.5 + moonR * far * (2.0 * MOON_ELEV - 1.0);
               moon.position.set(Math.sin(MOON_AZIMUTH) * moonDist, moonY, Math.cos(MOON_AZIMUTH) * moonDist);
               halo.position.copy(moon.position);
               moonBaseY = moonY;
-              moonRise = moonR * 2 * MOON_RISE;
+              moonRise = moonR * far * 2 * MOON_RISE;
               moon.renderOrder = -2.6;
               halo.renderOrder = -2.5;
               root.add(moon, halo);
@@ -2610,6 +2722,10 @@ export default function TreeScene({
         if (cloudMat) cloudMat.uniforms.uMoonVis.value = vis;
         if (waterMat) (waterMat.uniforms.uMoonDir.value as THREE.Vector2).set(Math.sin(az), Math.cos(az));
         if (cloudMat) cloudMat.uniforms.uMoonAz.value = az;
+        if (mountainMat) {
+          (mountainMat.uniforms.uMoonDir.value as THREE.Vector3).set(Math.sin(az), 0.35, Math.cos(az));
+          mountainMat.uniforms.uMoonVis.value = vis;
+        }
       }
       rim.position.copy(camera.position)
         .addScaledVector(right, r * LIGHT_SIDE)
