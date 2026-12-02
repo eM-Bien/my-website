@@ -31,6 +31,82 @@ type Key = {
   shiftX: number;  // przesunięcie drzewa w kadrze: 0 = środek, 1 = w prawo
 };
 
+/**
+ * PALETA — trzy kolory wiodące, wszystko inne jest z nich wyprowadzone.
+ *   INK   – świat: niebo, woda, góry, chmury. Prawie czerń z zimnym odcieniem.
+ *   PINK  – drzewo: płatki, korona, blask, opadłe płatki.
+ *   CYAN  – światło: księżyc, smuga na wodzie, światełka w koronie, gwiazdy.
+ * Poprzednia wersja miała wszystko w jednej rodzinie magenty/czerwieni –
+ * księżyc, woda, góry i korona konkurowały ze sobą i nic się nie odcinało.
+ * Zasada: ciepły akcent tylko na drzewie, zimny tylko na źródłach światła,
+ * reszta sceny ciemna i zimna. Zmieniasz kolor – zmieniasz tutaj, nie w kodzie.
+ */
+/**
+ * Motywy: każdy to trzy kolory wiodące (baza / drzewo / światło), reszta
+ * odcieni jest z nich wyliczana. Przełącza się jedną linijką – THEME.
+ *   cyan/gold/silver – czerń + neonowy róż, różni się tylko kolor światła.
+ *   navy             – Midnight Navy 60% (tło), Electric Fuchsia 30%
+ *                      (drzewo), Electric Orange 10% (światła, akcenty).
+ *                      Ma własne niebo: ustawia zmienne CSS przy starcie,
+ *                      więc sekcje pod sceną dostają tę samą paletę.
+ * Księżyc jest szarym obrazkiem barwionym materiałem – motyw nie wymaga
+ * osobnych tekstur.
+ */
+type SceneTheme = {
+  ink: number; pink: number; light: number; lightSoft: number;
+  inkHaze?: number; inkMid?: number;
+  sky?: [string, string, string, string, string, string];   // --night … --pink-purple
+};
+const SCENE_THEMES: Record<string, SceneTheme> = {
+  cyan:   { ink: 0x04060f, inkHaze: 0x0b1a2a, inkMid: 0x163044, pink: 0xff2d95, light: 0x2ee6ff, lightSoft: 0xa6f3ff },
+  gold:   { ink: 0x04060f, inkHaze: 0x0b1a2a, inkMid: 0x163044, pink: 0xff2d95, light: 0xffb347, lightSoft: 0xffe0a6 },
+  silver: { ink: 0x04060f, inkHaze: 0x0b1a2a, inkMid: 0x163044, pink: 0xff2d95, light: 0xc9d9ff, lightSoft: 0xf0f4ff },
+  navy:   { ink: 0x10152f, pink: 0xe60069, light: 0xff7900, lightSoft: 0xffc27a,
+            sky: ['#070a1a', '#10152f', '#1a2250', '#3a0f3a', '#8a0a4a', '#e60069'] },
+};
+const THEME = 'navy';
+
+/** Operacje na 0xRRGGBB bez THREE.Color (ten przepuszcza przez ColorManagement). */
+const hexScale = (hex: number, k: number) => {
+  const c = (v: number) => Math.min(255, Math.round(v * k));
+  return (c((hex >> 16) & 255) << 16) | (c((hex >> 8) & 255) << 8) | c(hex & 255);
+};
+const hexMix = (a: number, b: number, t: number) => {
+  const m = (x: number, y: number) => Math.round(x + (y - x) * t);
+  return (m((a >> 16) & 255, (b >> 16) & 255) << 16)
+       | (m((a >> 8) & 255, (b >> 8) & 255) << 8)
+       |  m(a & 255, b & 255);
+};
+
+const T = SCENE_THEMES[THEME];
+
+/** HSL koloru drzewa – płatki losują odcień WOKÓŁ niego, nie z gołego 'różu'. */
+const hexToHsl = (hex: number): [number, number, number] => {
+  const r = ((hex >> 16) & 255) / 255, g = ((hex >> 8) & 255) / 255, b = (hex & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (d < 1e-6) return [0, 0, l];
+  const sat = d / (1 - Math.abs(2 * l - 1));
+  let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = ((h / 6) + 1) % 1;
+  return [h, sat, l];
+};
+const PINK_HSL = hexToHsl(T.pink);
+const PALETTE = {
+  ink: T.ink,                                   // baza
+  inkDeep: hexScale(T.ink, 0.55),               // dno wody, krawędź tła
+  inkHaze: T.inkHaze ?? hexScale(T.ink, 1.7),   // mgiełka przy horyzoncie, zbocze wyspy
+  inkMid: T.inkMid ?? hexScale(T.ink, 2.6),     // jaśniejsze partie: chmury
+  pink: T.pink,                                 // korona
+  pinkSoft: hexMix(T.pink, 0xffffff, 0.35),     // blask za koroną
+  pinkDeep: hexScale(T.pink, 0.55),             // opadłe płatki, grzbiet wyspy
+  cyan: T.light,                                // nazwa historyczna: „kolor światła"
+  cyanSoft: T.lightSoft,
+  white: 0xffffff,
+};
+
+/** 0xRRGGBB → 'r,g,b' do rgba() w canvasie. */
+const rgb = (hex: number) => `${(hex >> 16) & 255},${(hex >> 8) & 255},${hex & 255}`;
+
 const KEYS: Key[] = [
   { at: 0.0,  angle: 0,              radius: 2.3,  height: 0.58, look: 0.42, shiftX: 0 },
   { at: 0.30, angle: Math.PI,        radius: 1.55, height: 0.56, look: 0.44, shiftX: 0 },
@@ -64,7 +140,7 @@ const SHADE_GAIN = 1.15;
 // Podłoże: miękka poświata pod koroną i opadłe płatki. Bez tego drzewo
 // wisi w próżni — pień kończy się w połowie kadru i nie ma się o co oprzeć.
 const GROUND_PETALS = 1200;
-const FLOAT_PETALS = 700;   // płatki dryfujące po wodzie
+const FLOAT_PETALS = 260;   // płatki dryfujące po wodzie
 const FLOAT_DRIFT = 0.012;  // zasięg dryfu × wysokość drzewa
 // Gwiazdy: kopuła daleko za drzewem, poniżej horyzontu chowa je woda.
 const STARS = 900;
@@ -85,6 +161,14 @@ const MOUND_STRETCH = 1.0;  // rozciągnięcie wyspy wzdłuż X, 1 = koło
 // wystarcza, bo i tak rozmywają je zmarszczki.
 const WATER_LEVEL = 0.30;   // ile pagórka zostaje nad wodą liczone od dołu
 const WATER_RES = 512;
+// Falowanie tafli: odbicie jest zniekształcane szumem tego samego rodzaju,
+// co powierzchnia bloba – wolne, miękkie garby, nie zmarszczki. Zero
+// geometrii: przesuwamy tylko próbkowanie tekstury odbicia.
+const WATER_WAVE = {
+  amp: 0.012,     // amplituda w jednostkach ekranu (0.01 = subtelnie, 0.03 = sztorm)
+  freq: 0.22,     // fal na jednostkę świata; mniej = szersze fale
+  speed: 0.12,    // tempo
+};
 // Góry: walec z teksturą dookoła sceny, u podstawy schowany za wodą.
 const MOUNTAIN_H = 3.0;     // wysokość × wysokość drzewa
 const MOUNTAIN_REPEAT = 7;  // ile lustrzanych powtórzeń dookoła
@@ -114,9 +198,58 @@ const MOON_SIZE = 0.34;        // promień tarczy = MOON_SIZE × wysokość drze
 const MOON_ELEV = 0.55;        // ile tarczy wystaje ponad szczyty na starcie (0..1)
 const MOON_RISE = 0.5;         // o ile średnic wznosi się do końca scrolla
 const MOON_RISE_SPAN = 0.7;    // w jakiej części scrolla trwa wznoszenie
-const MOON_COLOR = 0xff6b86;
-const MOON_GLOW = 0.5;         // siła poświaty wokół tarczy (obrazek ma własną)
+const MOON_COLOR = PALETTE.cyan;
+const MOON_GLOW = 0.5;         // siła poświaty wokół tarczy
+const MOON_GLOW_SPREAD = 4.2;  // zasięg poświaty: mniejsza liczba = szersza (wykładnik exp)
+const MOON_DISC = 1.0;         // jasność samej tarczy (1 = pełny kolor motywu)
+const MOON_RING = 0.0;         // pierścień przy brzegu tarczy (0 = brak)
+/**
+ * Blob zamiast tarczy: kula falowana szumem, lakierowana tęczowo – kolor
+ * zależy od kąta patrzenia (fresnel) i płynie w czasie przez trzy kolory
+ * motywu. Zostaje na miejscu księżyca, ze wszystkim, co z niego korzysta
+ * (smuga na wodzie, halo, wędrówka przy scrollu).
+ */
+const BLOB = {
+  enabled: true,
+  wobble: 0.16,      // amplituda dużych garbów × promień
+  speed: 0.18,       // tempo dużych garbów
+  ripple: 0.045,     // amplituda fal na krawędzi × promień
+  rippleFreq: 2.2,   // ile fal na obwodzie: mało = nierówna krawędź, dużo = pomarszczona
+  rippleSpeed: 0.3,  // tempo drobnych fal
+  shift: 0.25,       // tempo przepływu kolorów
+  gloss: 1.0,        // siła odblasku
+  scale: 1.3,        // × rozmiar księżyca
+  // Tarcza księżyca ZA blobem – wystaje zza niego jak w zaćmieniu, więc
+  // całość dalej czyta się jako księżyc.
+  moonBehind: 0,     // osobna tarcza ZA blobem (0 = bez; struktura jest na samej kuli)
+  moonDim: 0.75,     // jasność tej tarczy
+  // Struktura księżyca na samej kuli: zdjęcie tarczy rzutowane na bryłę
+  // od strony kamery (mapowanie sferyczne po normalnej widoku), więc
+  // morza i kratery zawsze patrzą w kadr, a brzeg kuli trafia w brzeg tarczy.
+  moonSurface: 0.85, // ile struktury (0 = gładka perła, 1 = pełny księżyc)
+  moonContrast: 1.3, // kontrast mórz/kraterów
+  // pastele z motywu: róż, brzoskwinia, krem, lawenda (navy rozjaśnione)
+  colors: [0xffb3d6, 0xffd4a3, 0xfff1c2, 0xc3c8ff] as [number, number, number, number],
+};
 const MOUND_BUMP = 0.34;    // ile nierówności (0 = gładka kopuła)
+
+/**
+ * Tło ze zdjęcia zamiast proceduralnego nieba, gór, chmur i księżyca.
+ * Płaszczyzna zawsze ZA drzewem, zwrócona do kamery – przy pełnej orbicie
+ * jedno zdjęcie nie może stać w świecie (kamera obeszłaby je i zobaczyła
+ * krawędź), więc jedzie z kamerą jak wcześniej księżyc. Przesuw UV przy
+ * scrollu robi za wędrówkę księżyca w lewo. Odbicie w wodzie wychodzi z
+ * Reflectora samo. Wyłączone = wraca wersja proceduralna.
+ */
+const BACKDROP = {
+  enabled: false,
+  src: '/scene/backdrop.webp',
+  aspect: 2.468,     // szerokość / wysokość pliku
+  horizon: 0.19,     // gdzie w obrazku (od dołu) jest linia lasu – ląduje na tafli
+  moonX: 0.515,      // x księżyca w obrazku (0..1) – dla smugi na wodzie
+  drift: 0.16,       // o ile szerokości obrazka przesuwa się tło do końca scrolla
+  overscan: 1.18,    // zapas poza kadr: na dryf i na skraje przy obrocie
+};
 
 // Tytuł wyłaniający się z wody na starcie; znika przy pierwszym scrollu.
 const TITLE_OUT = 0.10;        // progress, przy którym tytuł jest już schowany
@@ -133,13 +266,17 @@ const TITLE = {
   width: 1.9,       // szerokość najdłuższej linijki (× rozmiar drzewa); rośnie z trackingiem, bo inaczej litery maleją
   leading: 0.95,    // odstęp między linijkami (× wysokość fontu)
   dist: 0.42,       // jak daleko ZA osią drzewa, w stronę od kamery (× rozmiar drzewa)
-  side: 1.15,       // przesunięcie środka napisu w LEWO kadru (× rozmiar drzewa); kadr i tak go przytnie
+  side: 1.4,        // przesunięcie środka napisu w LEWO kadru (× rozmiar drzewa); kadr i tak go przytnie
   margin: 0.05,     // minimalny odstęp od lewej krawędzi ekranu (ułamek szerokości)
   maxScreen: 0.45,  // napis zajmuje najwyżej tyle szerokości ekranu; węższy ekran = mniejszy napis
   lift: 0.12,       // dolna krawędź napisu względem tafli (× wysokość napisu); ujemne = w wodzie
   rise: 2200,       // ms wynurzania na starcie
   color: '#ffffff',
-  glow: 'rgba(255, 255, 255, 0.45)',
+  // Poświata: szeroka, słaba i BIAŁA. Kolorowa, ciasna obwódka (poprzednio
+  // kolor motywu, blur 0.3em, dwa przebiegi) wyglądała jak text-shadow z
+  // 2005 – litery mają świecić same, jak neon w mgle, a nie mieć obrys.
+  glow: 'rgba(255, 255, 255, 0.22)',
+  glowSize: 0,      // promień rozmycia w em; 0 = bez poświaty
   font: '--font-title',   // zmienna CSS z layout.tsx; zapas: --font-display
   weight: 800,
   tracking: 0.06,   // światło międzyliterowe w em; gruby grotesk nie potrzebuje dużego
@@ -193,7 +330,7 @@ function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number;
 
   setFont();
   const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const w = Math.ceil(widest + PX * 0.8);
+  const w = Math.ceil(widest + PX * (0.8 + TITLE.glowSize));
   const textH = Math.ceil(LINE_H * (lines.length - 1) + PX * 1.5);
   // Napis nad wodą: zamiast podnosić płaszczyznę, dokładamy pusty pas pod
   // tekstem. Dolna krawędź płaszczyzny zostaje na tafli, więc zatapianie
@@ -206,14 +343,17 @@ function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number;
 
   ctx.textAlign = 'left';   // linijki wyrównane do lewej
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = TITLE.glow;
-  ctx.shadowBlur = PX * 0.3;
   ctx.fillStyle = TITLE.color;
-  const x = PX * 0.4;
+  const x = PX * (0.4 + TITLE.glowSize * 0.5);
   const top = textH / 2 - (LINE_H * (lines.length - 1)) / 2;
-  for (let pass = 0; pass < 2; pass++) {   // drugi przebieg – poświata się dokłada
-    lines.forEach((l, i) => ctx.fillText(l, x, top + i * LINE_H));
-  }
+  // 1. sama poświata: rozmyte litery daleko poza obrys
+  ctx.shadowColor = TITLE.glow;
+  ctx.shadowBlur = PX * TITLE.glowSize;
+  lines.forEach((l, i) => ctx.fillText(l, x, top + i * LINE_H));
+  // 2. ostre litery na wierzchu, bez cienia
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  lines.forEach((l, i) => ctx.fillText(l, x, top + i * LINE_H));
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -427,12 +567,12 @@ const COMPOSITE_FRAG = `
  * więc przy zmianie gradientu trzeba poprawić oba miejsca.
  */
 const SKY = [
-  { css: '--night', at: 0.0, fallback: '#050414' },
-  { css: '--bg-dark', at: 0.2, fallback: '#0A084A' },
-  { css: '--bg-blue-dark', at: 0.46, fallback: '#06388B' },
-  { css: '--purple-dark', at: 0.68, fallback: '#3E0C66' },
-  { css: '--purple', at: 0.86, fallback: '#642690' },
-  { css: '--pink-purple', at: 1.0, fallback: '#9A5FB7' },
+  { css: '--night', at: 0.0, fallback: '#000000' },
+  { css: '--bg-dark', at: 0.2, fallback: '#04060f' },
+  { css: '--bg-blue-dark', at: 0.46, fallback: '#07233a' },
+  { css: '--purple-dark', at: 0.68, fallback: '#2a0a2e' },
+  { css: '--purple', at: 0.86, fallback: '#5c1050' },
+  { css: '--pink-purple', at: 1.0, fallback: '#b0206e' },
 ];
 
 /**
@@ -569,11 +709,11 @@ function glowTexture() {
   c.width = c.height = S;
   const ctx = c.getContext('2d')!;
   const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
-  // ciepłe, pod różowy księżyc – niebieskie punkty gryzły się z resztą
+  // cyjan: na różowej koronie świeci, różowe punkty ginęły w płatkach
   g.addColorStop(0.0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.25, 'rgba(255,205,230,0.85)');
-  g.addColorStop(0.55, 'rgba(255,110,170,0.28)');
-  g.addColorStop(1.0, 'rgba(255,60,120,0)');
+  g.addColorStop(0.25, `rgba(${rgb(PALETTE.cyanSoft)},0.85)`);
+  g.addColorStop(0.55, `rgba(${rgb(PALETTE.cyan)},0.3)`);
+  g.addColorStop(1.0, `rgba(${rgb(PALETTE.cyan)},0)`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(c);
@@ -672,6 +812,17 @@ export default function TreeScene({
   const sectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    // Motyw z własnym niebem nadpisuje zmienne CSS – czyta je i gradient
+    // nieba w scenie (SKY), i sekcje pod sceną.
+    const rootStyle = document.documentElement.style;
+    const skyVars = ['--night', '--bg-dark', '--bg-blue-dark', '--purple-dark', '--purple', '--pink-purple'];
+    if (T.sky) {
+      T.sky.forEach((hex, i) => rootStyle.setProperty(skyVars[i], hex));
+      rootStyle.setProperty('--pink', '#' + T.pink.toString(16).padStart(6, '0'));
+      rootStyle.setProperty('--cyan', '#' + T.light.toString(16).padStart(6, '0'));
+      rootStyle.setProperty('--blue-light', '#' + T.light.toString(16).padStart(6, '0'));
+      rootStyle.setProperty('--moon', '#' + T.light.toString(16).padStart(6, '0'));
+    }
     const el = hostRef.current;
     const sectionEl = sectionRef.current;
     if (!el || !sectionEl) return;
@@ -696,17 +847,17 @@ export default function TreeScene({
     // Mgła podwodna. Jest od startu z gęstością 0: three dokłada kod mgły
     // do shaderów przy kompilacji, więc włączenie jej później oznaczałoby
     // przekompilowanie wszystkich materiałów w połowie animacji.
-    const murk = new THREE.FogExp2(0x0a0512, 0);
+    const murk = new THREE.FogExp2(PALETTE.inkHaze, 0);
     scene.fog = murk;
     const camera = new THREE.PerspectiveCamera(45, el.clientWidth / el.clientHeight, 0.1, 200);
 
     // Ambient trzymany nisko: przy 2.2 kierunek światła ginął i obrót
     // wyglądał płasko niezależnie od pozycji lamp.
-    scene.add(new THREE.AmbientLight(0x93b4e6, 1.1));
+    scene.add(new THREE.AmbientLight(0x6fa8c8, 1.0));   // zimny ambient z palety
     // Pozycje ustawia pętla — obie lampy wiszą na kamerze.
     const key = new THREE.DirectionalLight(0xffffff, 2.4);
     scene.add(key);
-    const rim = new THREE.DirectionalLight(0xff9a55, 0.8);
+    const rim = new THREE.DirectionalLight(PALETTE.cyan, 0.7);   // kontra od strony księżyca
     scene.add(rim);
     const UP = new THREE.Vector3(0, 1, 0);
     const fwd = new THREE.Vector3();
@@ -736,12 +887,28 @@ export default function TreeScene({
     let heroSize = 0;
     let heroWaterY = 0;
     let moonBillboards: THREE.Object3D[] = [];
+    let backdrop: THREE.Mesh | null = null;
+    let backdropMat: THREE.ShaderMaterial | null = null;
+    let backdropDist = 0;
+    let backdropWaterY = 0;
+    let backdropW = 1;
+    let backdropH = 1;
+    /** Rozmiar płaszczyzny tła pod aktualny kadr: ma pokryć ekran z zapasem. */
+    const fitBackdrop = () => {
+      if (!backdrop || !backdropMat) return;
+      const frameH = 2 * backdropDist * Math.tan((camera.fov * Math.PI) / 360);
+      const frameW = frameH * camera.aspect;
+      backdropH = frameH * BACKDROP.overscan;
+      backdropW = Math.max(frameW * BACKDROP.overscan, backdropH * BACKDROP.aspect);
+      backdrop.scale.set(backdropW, backdropH, 1);
+      backdropMat.uniforms.uPlaneAspect.value = backdropW / backdropH;
+    };
     let moonBaseY = 0;
     let moonRise = 0;
     let moonDist = 0;
     let crownGlow: THREE.Mesh | null = null;
     const crownCenter = new THREE.Vector3();
-    const moonMats: { disc?: THREE.MeshBasicMaterial; halo?: THREE.ShaderMaterial } = {};
+    const moonMats: { disc?: THREE.Material; halo?: THREE.ShaderMaterial } = {};
     let cloudMat: THREE.ShaderMaterial | null = null;
 
     let disposed = false;
@@ -898,9 +1065,36 @@ export default function TreeScene({
     Promise.all([
       gltfLoader.loadAsync('/scene/tree.glb'),
       fetch('/scene/tips.json').then((r) => r.json()),
+      // Płatek 3D z Blendera (public/scene/petal.glb): siatka z kolorem w
+      // wierzchołkach (gradient + żyłki), bez tekstury. Brak pliku = płaskie
+      // karty jak dotąd, scena się nie wywala.
+      gltfLoader.loadAsync('/scene/petal.glb').catch(() => null),
     ])
-      .then(([gltf, data]: [{ scene: THREE.Group }, { tips: number[][]; height: number }]) => {
+      .then(([gltf, data, petalGltf]: [{ scene: THREE.Group }, { tips: number[][]; height: number }, { scene: THREE.Group } | null]) => {
         if (disposed) return;
+
+        // Geometria płatka ustawiona jak PlaneGeometry (płaszczyzna XY,
+        // wierzch w +Z), żeby wchodziła w to samo miejsce co karty: z Blendera
+        // przychodzi leżąca w XZ z wierzchem w +Y.
+        let petalGeo3d: THREE.BufferGeometry | null = null;
+        if (petalGltf) {
+          const found: { geo: THREE.BufferGeometry | null } = { geo: null };
+          petalGltf.scene.traverse((o: THREE.Object3D) => {
+            const m = o as THREE.Mesh;
+            if (m.isMesh && !found.geo) found.geo = m.geometry;
+          });
+          if (found.geo) {
+            const g = found.geo.clone();
+            g.rotateX(Math.PI / 2);
+            g.computeBoundingBox();
+            const bb = g.boundingBox!;
+            // środek w (0,0) jak u karty
+            g.translate(-(bb.min.x + bb.max.x) / 2, -(bb.min.y + bb.max.y) / 2, 0);
+            const h = bb.max.y - bb.min.y;
+            g.scale(1 / h, 1 / h, 1 / h);   // długość = 1, jak bok karty
+            petalGeo3d = g;
+          }
+        }
 
         gltf.scene.traverse((o: THREE.Object3D) => {
           const m = o as THREE.Mesh;
@@ -1036,11 +1230,11 @@ export default function TreeScene({
             // fragmentu, a przy roughness 0.85 wynik i tak jest matowy.
             const mat = new THREE.MeshLambertMaterial({
               map: petalMap,
-              color: 0xd8cff0,   // odbicie jasne – warstwa tafli i tak je tłumi
+              color: 0xffffff,          // kolor daje tinta instancji z motywu
               // Tekstura płatka jest blada (średnio 176,144,144), a światło
               // w scenie zimne — bez podbicia korona wychodzi szarobura.
-              emissive: new THREE.Color(0xff6fae),
-              emissiveIntensity: 0.26,
+              emissive: new THREE.Color(PALETTE.pink),
+              emissiveIntensity: 0.5,
               side: THREE.DoubleSide,
               alphaTest: 0.5,               // maska zamiast blendu: bez sortowania
               transparent: false,
@@ -1105,7 +1299,7 @@ export default function TreeScene({
               dummy.updateMatrix();
               inst.setMatrixAt(i, dummy.matrix);
               // odrobina wariacji, inaczej korona wygląda jak jednolita plama
-              tint.setHSL(0.91 + Math.random() * 0.05, 0.62, 0.56 + Math.random() * 0.22);
+              tint.setHSL(PINK_HSL[0] + (Math.random() - 0.5) * 0.03, Math.min(1, PINK_HSL[1] * 1.05), PINK_HSL[2] + 0.02 + Math.random() * 0.16);
               inst.setColorAt(i, tint);
             }
             inst.instanceMatrix.needsUpdate = true;
@@ -1119,7 +1313,7 @@ export default function TreeScene({
               const crownW = Math.max(sz.x, sz.z);
               crownCenter.set(0, (treeHeight * (BLOSSOM_FROM + 1) * 0.5 + treeHeight * 0.05) * TREE_STRETCH, 0);
               const gm = new THREE.ShaderMaterial({
-                uniforms: { uCol: { value: new THREE.Color(0xff7fc0) }, uK: { value: CROWN_GLOW } },
+                uniforms: { uCol: { value: new THREE.Color(PALETTE.pinkSoft) }, uK: { value: CROWN_GLOW } },
                 vertexShader: `
                   varying vec2 vUv;
                   void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
@@ -1170,8 +1364,8 @@ export default function TreeScene({
             mGeo.rotateX(-Math.PI / 2);
             const mp = mGeo.attributes.position;
             const mc = new Float32Array(mp.count * 3);
-            const cTop = new THREE.Color(0x8d4a84);   // grzbiet, blisko pnia
-            const cLow = new THREE.Color(0x24162c);   // zbocze
+            const cTop = new THREE.Color(PALETTE.pinkDeep);   // grzbiet, blisko pnia – łapie róż korony
+            const cLow = new THREE.Color(PALETTE.inkHaze);    // zbocze – zimne jak woda
             const tmp = new THREE.Color();
             for (let i = 0; i < mp.count; i++) {
               const x = mp.getX(i), z = mp.getZ(i);
@@ -1215,6 +1409,43 @@ export default function TreeScene({
             water.rotation.x = -Math.PI / 2;
             water.position.y = waterY;
             root.add(water);
+            // Odbicie faluje: łatka na shader Reflectora – do próbkowania
+            // tekstury odbicia dokładamy przesunięcie z szumu w przestrzeni
+            // świata. Reflector trzyma shader w zwykłych stringach, więc
+            // podmieniamy fragmenty; jeśli kiedyś three zmieni ten kod,
+            // podmiana po prostu nie zajdzie i woda zostanie gładka.
+            {
+              const wm = water.material as THREE.ShaderMaterial;
+              wm.uniforms.uTime = uTime;
+              wm.uniforms.uWaveAmp = { value: WATER_WAVE.amp };
+              wm.uniforms.uWaveFreq = { value: WATER_WAVE.freq };
+              wm.uniforms.uWaveSpeed = { value: WATER_WAVE.speed };
+              wm.vertexShader = wm.vertexShader
+                .replace('varying vec4 vUv;', 'varying vec4 vUv;\n\t\tvarying vec3 vWorld;')
+                .replace('vUv = textureMatrix * vec4( position, 1.0 );',
+                  'vUv = textureMatrix * vec4( position, 1.0 );\n\t\t\tvWorld = (modelMatrix * vec4( position, 1.0 )).xyz;');
+              wm.fragmentShader = wm.fragmentShader
+                .replace('varying vec4 vUv;', `varying vec4 vUv;
+		varying vec3 vWorld;
+		uniform float uTime, uWaveAmp, uWaveFreq, uWaveSpeed;
+		float whash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+		float wnoise(vec2 x) {
+			vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+			return mix(mix(whash(i), whash(i + vec2(1,0)), f.x), mix(whash(i + vec2(0,1)), whash(i + vec2(1,1)), f.x), f.y);
+		}
+		float wfbm(vec2 p) {
+			float a = 0.5, s = 0.0;
+			for (int k = 0; k < 3; k++) { s += a * wnoise(p); p = p * 2.1 + 3.7; a *= 0.5; }
+			return s - 0.5;
+		}`)
+                .replace('vec4 base = texture2DProj( tDiffuse, vUv );', `float wt = uTime * uWaveSpeed;
+			vec2 wp = vWorld.xz * uWaveFreq;
+			vec2 wave = vec2(wfbm(wp + vec2(wt, -wt * 0.7)), wfbm(wp * 1.3 + vec2(-wt * 0.6, wt))) * uWaveAmp;
+			vec4 wuv = vUv;
+			wuv.xy += wave * vUv.w;   // współrzędne są projekcyjne – offset skalujemy przez w
+			vec4 base = texture2DProj( tDiffuse, wuv );`);
+              wm.needsUpdate = true;
+            }
             // Najgłębszy wrapper (wszystkie późniejsze owijają ten): w klatce
             // nieparzystej odbicie nie jest przeliczane, tekstura zostaje z
             // poprzedniej. Kamera między klatkami rusza się o ułamek, więc
@@ -1227,13 +1458,57 @@ export default function TreeScene({
               };
             }
 
+            // ── tło ze zdjęcia ─────────────────────────────────────────
+            if (BACKDROP.enabled) {
+              backdropDist = waterR * 0.5 * 0.96;
+              const bTex = new THREE.TextureLoader().load(BACKDROP.src);
+              bTex.colorSpace = THREE.SRGBColorSpace;
+              bTex.wrapS = THREE.ClampToEdgeWrapping;
+              bTex.anisotropy = 8;
+              backdropMat = new THREE.ShaderMaterial({
+                uniforms: {
+                  uMap: { value: bTex },
+                  uOffset: { value: 0 },
+                  uPlaneAspect: { value: BACKDROP.aspect },
+                  uImgAspect: { value: BACKDROP.aspect },
+                },
+                vertexShader: `
+                  varying vec2 vUv;
+                  void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+                fragmentShader: `
+                  uniform sampler2D uMap;
+                  uniform float uOffset, uPlaneAspect, uImgAspect;
+                  varying vec2 vUv;
+                  void main() {
+                    // cover: płaszczyzna szersza niż obrazek – przycinamy
+                    // obrazek w pionie, węższa – w poziomie. Bez tego obrazek
+                    // rozciągałby się do kształtu płaszczyzny.
+                    vec2 uv = vUv;
+                    float s = uPlaneAspect / uImgAspect;
+                    if (s > 1.0) uv.y = (uv.y - 0.5) / s + 0.5;
+                    else         uv.x = (uv.x - 0.5) * s + 0.5;
+                    uv.x += uOffset;
+                    gl_FragColor = texture2D(uMap, uv);
+                  }`,
+                transparent: true,
+                depthWrite: false,
+                side: THREE.DoubleSide,   // Reflector patrzy od spodu
+              });
+              backdrop = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), backdropMat);
+              backdrop.renderOrder = -4;
+              backdrop.frustumCulled = false;
+              root.add(backdrop);
+              backdropWaterY = waterY;
+              fitBackdrop();
+            }
+
             // ── góry ───────────────────────────────────────────────────
             // Walec dookoła sceny, oglądany od środka. Tekstura powtarzana
             // lustrzanie — zwykłe powtórzenie zostawia szew tam, gdzie lewa
             // i prawa krawędź obrazka się nie zgadzają. Stoi tuż przed
             // krawędzią wody, gdzie tafla i tak gaśnie do tła, a podstawa
             // ma w teksturze wpisaną mgłę w kolorze wody.
-            {
+            if (!BACKDROP.enabled) {
               const mR2 = waterR * 0.5 * 0.96;
               const mTex = new THREE.TextureLoader().load('/scene/mountains.webp');
               mTex.colorSpace = THREE.SRGBColorSpace;
@@ -1244,7 +1519,7 @@ export default function TreeScene({
                 new THREE.CylinderGeometry(mR2, mR2, mH2, 96, 1, true),
                 new THREE.MeshBasicMaterial({
                   map: mTex,
-                  color: 0xd8c4dc,   // nowy obrazek jest już w palecie, tylko lekko przygaszony
+                  color: 0xffffff,   // obrazek już w palecie (granat → stalowy cyjan)
                   transparent: true,
                   side: THREE.BackSide,
                   depthWrite: false,
@@ -1269,9 +1544,9 @@ export default function TreeScene({
                 new THREE.ShaderMaterial({
                   uniforms: {
                     uTime,
-                    uDark: { value: new THREE.Color(0x0a0512) },
-                    uLight: { value: new THREE.Color(0x3d2a58) },
-                    uRim: { value: new THREE.Color(0xd9a6e8) },
+                    uDark: { value: new THREE.Color(PALETTE.inkDeep) },
+                    uLight: { value: new THREE.Color(PALETTE.inkMid) },
+                    uRim: { value: new THREE.Color(PALETTE.cyanSoft).multiplyScalar(0.7) },
                     uCover: { value: CLOUD_COVER },
                     uSoft: { value: CLOUD_SOFT },
                     uOpacity: { value: CLOUD_OPACITY },
@@ -1354,14 +1629,144 @@ export default function TreeScene({
               // Tarcza z obrazka (public/scene/moon.webp, z własną alfą i
               // poświatą przy brzegu); wcześniejsza proceduralna miała plamy
               // jak z kałuży. Halo pod spodem zostaje, tylko słabsze.
-              const moonTex = new THREE.TextureLoader().load('/scene/moon.webp');
-              moonTex.colorSpace = THREE.SRGBColorSpace;
-              const moonMat = new THREE.MeshBasicMaterial({
-                map: moonTex,
-                transparent: true,
-                depthWrite: false,
-              });
-              const moon = new THREE.Mesh(new THREE.PlaneGeometry(moonR * 2.5, moonR * 2.5), moonMat);  // ×2.5: w obrazku tarcza ma ~80% szerokości
+              let moon: THREE.Mesh;
+              let moonMat: THREE.Material;
+              if (BLOB.enabled) {
+                const toV3 = (hex: number) => new THREE.Vector3(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255);
+                const blobMat = new THREE.ShaderMaterial({
+                  uniforms: {
+                    uTime,
+                    uWobble: { value: BLOB.wobble },
+                    uSpeed: { value: BLOB.speed },
+                    uRipple: { value: BLOB.ripple },
+                    uRippleFreq: { value: BLOB.rippleFreq },
+                    uRippleSpeed: { value: BLOB.rippleSpeed },
+                    uShift: { value: BLOB.shift },
+                    uGloss: { value: BLOB.gloss },
+                    uC0: { value: toV3(BLOB.colors[0]) },
+                    uC1: { value: toV3(BLOB.colors[1]) },
+                    uC2: { value: toV3(BLOB.colors[2]) },
+                    uC3: { value: toV3(BLOB.colors[3]) },
+                    uMoonTex: { value: (() => { const t = new THREE.TextureLoader().load('/scene/moon.webp'); t.colorSpace = THREE.SRGBColorSpace; return t; })() },
+                    uMoonMix: { value: BLOB.moonSurface },
+                    uMoonContrast: { value: BLOB.moonContrast },
+                  },
+                  vertexShader: `
+                    uniform float uTime, uWobble, uSpeed, uRipple, uRippleFreq, uRippleSpeed;
+                    varying vec3 vN, vV, vP;
+                    float hash(vec3 p) {
+                      p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3)); p *= 17.0;
+                      return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+                    }
+                    float noise(vec3 x) {
+                      vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+                      return mix(
+                        mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+                        mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+                    }
+                    float fbm(vec3 p) {
+                      float a = 0.5, s = 0.0;
+                      for (int i = 0; i < 4; i++) { s += a * noise(p); p = p * 2.1 + 3.7; a *= 0.5; }
+                      return s;
+                    }
+                    // Przemieszczenie wzdłuż normalnej: duże wolne garby (fbm)
+                    // plus drobne, szybsze fale – to one robią falującą krawędź.
+                    // Drobne fale to szum o wyższej częstotliwości, nie czysty
+                    // sinus: sinus dawał równe ząbki jak na zębatce.
+                    float disp(vec3 n, float t) {
+                      float big = fbm(n * 1.6 + vec3(t * 0.5, t * 0.3, -t * 0.4)) - 0.5;
+                      float tr = uTime * uRippleSpeed;
+                      float small = fbm(n * uRippleFreq + vec3(-tr * 0.7, tr * 0.9, tr * 0.5)) - 0.5;
+                      return big * uWobble + small * uRipple * 2.0;
+                    }
+                    void main() {
+                      // normalna liczona z różnic skończonych, żeby odblask
+                      // szedł po garbach i falach
+                      vec3 n = normalize(position);
+                      float t = uTime * uSpeed;
+                      // Obrys ma zostać kołem jak u księżyca: falowanie gaśnie
+                      // tam, gdzie powierzchnia jest styczna do kierunku
+                      // patrzenia (= na konturze), a żyje na środku tarczy.
+                      vec3 wn = normalize(mat3(modelMatrix) * n);
+                      vec3 toCam = normalize(cameraPosition - (modelMatrix * vec4(position, 1.0)).xyz);
+                      float face = pow(max(dot(wn, toCam), 0.0), 1.6);
+                      float d = disp(n, t) * face;
+                      vec3 p = position + n * d * length(position);
+                      float e = 0.02;
+                      vec3 tx = normalize(cross(n, vec3(0.0, 1.0, 0.0) + vec3(0.01)));
+                      vec3 ty = normalize(cross(n, tx));
+                      vec3 nx = normalize(n + tx * e), ny = normalize(n + ty * e);
+                      vec3 px = nx * (1.0 + disp(nx, t) * face), py = ny * (1.0 + disp(ny, t) * face);
+                      vec3 pn = n * (1.0 + d);
+                      vec3 nn = normalize(cross(px - pn, py - pn));
+                      if (dot(nn, n) < 0.0) nn = -nn;
+                      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                      vN = normalize(normalMatrix * nn);
+                      vV = normalize(-mv.xyz);
+                      vP = p / length(position);
+                      gl_Position = projectionMatrix * mv;
+                    }`,
+                  fragmentShader: `
+                    uniform float uTime, uShift, uGloss, uMoonMix, uMoonContrast;
+                    uniform vec3 uC0, uC1, uC2, uC3;
+                    uniform sampler2D uMoonTex;
+                    varying vec3 vN, vV, vP;
+                    vec3 ramp(float t) {
+                      t = fract(t);
+                      float k = t * 4.0;
+                      vec3 a = k < 1.0 ? uC0 : k < 2.0 ? uC1 : k < 3.0 ? uC2 : uC3;
+                      vec3 b = k < 1.0 ? uC1 : k < 2.0 ? uC2 : k < 3.0 ? uC3 : uC0;
+                      float f = fract(k); f = f * f * (3.0 - 2.0 * f);
+                      return mix(a, b, f);
+                    }
+                    void main() {
+                      // Perła, nie lakier: jasna w środku, pastelowe plamy
+                      // koloru wędrują po bryle, brzegi nabierają nasycenia.
+                      // Pierwsza wersja miała ciemny środek i kolor z fresnela
+                      // – wyszła jak bańka oleju, nie jak u Off+Brand.
+                      vec3 n = normalize(vN), v = normalize(vV);
+                      float ndv = max(dot(n, v), 0.0);
+                      float fres = pow(1.0 - ndv, 2.0);
+                      float t = uTime * uShift;
+                      // plamy koloru: pozycja na bryle + wolny obrót
+                      float ang = atan(vP.z, vP.x) * 0.5 + vP.y * 0.9 + t * 0.35;
+                      vec3 col = ramp(ang / 6.2831853 + 0.15 * sin(vP.y * 2.0 + t * 0.6));
+                      // druga, przesunięta warstwa – żeby nie było widać jednego pasma
+                      col = mix(col, ramp(-ang / 6.2831853 * 0.7 + 0.5 + 0.1 * sin(vP.x * 3.0 - t * 0.4)), 0.4);
+                      // struktura księżyca: zdjęcie tarczy próbkowane po normalnej
+                      // w przestrzeni widoku – środek kuli = środek tarczy, brzeg = brzeg
+                      vec2 muv = n.xy * 0.4 + 0.5;
+                      float lum = texture2D(uMoonTex, muv).r;
+                      lum = clamp((lum - 0.5) * uMoonContrast + 0.5, 0.0, 1.0);
+                      col *= mix(1.0, mix(0.45, 1.15, lum), uMoonMix);
+                      // rozległy, miękki odblask – ciepła biel z góry-prawej
+                      vec3 l = normalize(vec3(0.55, 0.7, 0.75));
+                      float d = max(dot(n, l), 0.0);
+                      col = mix(col, vec3(1.0, 0.97, 0.9), pow(d, 3.0) * 0.8 * uGloss);
+                      // brzeg: więcej nasycenia, lekko ciemniej na samym konturze
+                      float gray = dot(col, vec3(0.3, 0.59, 0.11));
+                      col = mix(col, col + (col - gray) * 0.9, fres);
+                      col *= 1.0 - 0.3 * pow(fres, 3.0);
+                      // ostry mały błysk
+                      vec3 h = normalize(l + v);
+                      col += vec3(1.0) * pow(max(dot(n, h), 0.0), 90.0) * 0.5 * uGloss;
+                      gl_FragColor = vec4(col, 1.0);
+                    }`,
+                  transparent: false,
+                });
+                moon = new THREE.Mesh(new THREE.SphereGeometry(moonR * BLOB.scale, 160, 120), blobMat);
+                moonMat = blobMat;
+              } else {
+                const moonTex = new THREE.TextureLoader().load('/scene/moon.webp');
+                moonTex.colorSpace = THREE.SRGBColorSpace;
+                moonMat = new THREE.MeshBasicMaterial({
+                  map: moonTex,
+                  color: hexScale(MOON_COLOR, MOON_DISC),   // obrazek jest szary; tarcza ciemniejsza od poświaty
+                  transparent: true,
+                  depthWrite: false,
+                });
+                moon = new THREE.Mesh(new THREE.PlaneGeometry(moonR * 2.5, moonR * 2.5), moonMat);  // ×2.5: w obrazku tarcza ma ~80% szerokości
+              }
               const haloMat = new THREE.ShaderMaterial({
                 uniforms: { uCol: { value: new THREE.Color(MOON_COLOR) }, uK: { value: MOON_GLOW } },
                 vertexShader: `
@@ -1372,7 +1777,12 @@ export default function TreeScene({
                   varying vec2 vUv;
                   void main() {
                     float r = length(vUv * 2.0 - 1.0);
-                    float a = exp(-r * 4.2) * uK;
+                    // Poświata: ciemna tarcza, jasny pierścień tuż przy brzegu,
+                    // potem długie wygaszanie. Bez pierścienia ciemna tarcza
+                    // wyglądała jak dziura w jasnej plamie.
+                    float a = exp(-r * ${MOON_GLOW_SPREAD.toFixed(2)}) * uK;
+                    a += smoothstep(0.26, 0.30, r) * (1.0 - smoothstep(0.30, 0.42, r)) * uK * ${MOON_RING.toFixed(2)};
+                    ${BLOB.enabled ? 'a *= smoothstep(0.20, 0.30, r);   // blob jest nieprzezroczysty – halo tylko wokół' : ''}
                     gl_FragColor = vec4(uCol * a, a);
                   }`,
                 transparent: true,
@@ -1390,6 +1800,26 @@ export default function TreeScene({
               halo.renderOrder = -2.5;
               root.add(moon, halo);
               moonBillboards = [moon, halo];
+              if (BLOB.enabled && BLOB.moonBehind > 0) {
+                const discTex = new THREE.TextureLoader().load('/scene/moon.webp');
+                discTex.colorSpace = THREE.SRGBColorSpace;
+                const discR = moonR * BLOB.scale * BLOB.moonBehind;
+                const disc = new THREE.Mesh(
+                  new THREE.PlaneGeometry(discR * 2.5, discR * 2.5),   // ×2.5: w obrazku tarcza ma ~80% szerokości
+                  new THREE.MeshBasicMaterial({
+                    map: discTex,
+                    color: hexScale(MOON_COLOR, BLOB.moonDim),
+                    transparent: true,
+                    depthWrite: false,
+                  })
+                );
+                // dalej od kamery niż tylna ściana bloba – inaczej płaszczyzna
+                // przecinałaby kulę
+                disc.userData.back = moonR * BLOB.scale * 1.25;
+                disc.renderOrder = -2.7;
+                root.add(disc);
+                moonBillboards.push(disc);
+              }
               moonMats.disc = moonMat;
               moonMats.halo = haloMat;
 
@@ -1422,14 +1852,14 @@ export default function TreeScene({
               new THREE.ShaderMaterial({
                 uniforms: {
                   uTime,
-                  uCol: { value: new THREE.Color(0xff6fa8) },
-                  uDeep: { value: new THREE.Color(0x0e0614) },
-                  uHaze: { value: new THREE.Color(0x30183a) },
+                  uCol: { value: new THREE.Color(PALETTE.pink) },      // poświata drzewa na tafli
+                  uDeep: { value: new THREE.Color(PALETTE.inkDeep) },
+                  uHaze: { value: new THREE.Color(PALETTE.inkHaze) },
                   uCam: { value: new THREE.Vector3() },
                   uMoonDir: { value: new THREE.Vector2(Math.sin(MOON_AZIMUTH), Math.cos(MOON_AZIMUTH)) },
                   uMoonCol: { value: new THREE.Color(MOON_COLOR) },
                   uMoonVis: { value: 1 },
-                  uBg: { value: new THREE.Color(0x020105) },
+                  uBg: { value: new THREE.Color(PALETTE.inkDeep) },
                   uFar: { value: waterR * 0.5 },
                   uFwd: { value: new THREE.Vector2(0, -1) },
                 },
@@ -1587,7 +2017,7 @@ export default function TreeScene({
               dummy.scale.set(sc, sc, sc);
               dummy.updateMatrix();
               fallen.setMatrixAt(i, dummy.matrix);
-              tint.setHSL(0.91 + Math.random() * 0.05, 0.5, 0.34 + Math.random() * 0.16);
+              tint.setHSL(PINK_HSL[0] + (Math.random() - 0.5) * 0.03, PINK_HSL[1] * 0.9, PINK_HSL[2] * 0.6 + Math.random() * 0.12);
               fallen.setColorAt(i, tint);
             }
             fallen.instanceMatrix.needsUpdate = true;
@@ -1601,11 +2031,12 @@ export default function TreeScene({
             // przestrzeni świata: karty leżą płasko, więc ich lokalne osie
             // nie pokrywają się ze światem.
             const floatMat = new THREE.MeshLambertMaterial({
-              map: petalMap,
+              map: petalGeo3d ? null : petalMap,
+              vertexColors: !!petalGeo3d,     // płatek 3D: kolor z wierzchołków
               side: THREE.DoubleSide,
-              alphaTest: 0.5,
+              alphaTest: petalGeo3d ? 0 : 0.5,
               transparent: false,
-              emissive: new THREE.Color(0xff6fae),
+              emissive: new THREE.Color(PALETTE.pink),
               emissiveIntensity: 0.08,
             });
             floatMatRef = floatMat;
@@ -1628,7 +2059,7 @@ export default function TreeScene({
                   mvPosition = modelViewMatrix * mvPosition;
                   gl_Position = projectionMatrix * mvPosition;`);
             };
-            const floating = new THREE.InstancedMesh(geo, floatMat, FLOAT_PETALS);
+            const floating = new THREE.InstancedMesh(petalGeo3d ?? geo, floatMat, FLOAT_PETALS);
             const shore = mR * 0.95;
             for (let i = 0; i < FLOAT_PETALS; i++) {
               const a = Math.random() * Math.PI * 2;
@@ -1641,7 +2072,12 @@ export default function TreeScene({
               dummy.scale.set(sc, sc, sc);
               dummy.updateMatrix();
               floating.setMatrixAt(i, dummy.matrix);
-              tint.setHSL(0.91 + Math.random() * 0.05, 0.45, 0.38 + Math.random() * 0.18);
+              if (petalGeo3d) {
+                // kolor niesie siatka; tinta tylko lekko różnicuje jasność
+                tint.setHSL(PINK_HSL[0], 0.5, 0.42 + Math.random() * 0.2);
+              } else {
+                tint.setHSL(PINK_HSL[0] + (Math.random() - 0.5) * 0.03, PINK_HSL[1] * 0.9, PINK_HSL[2] * 0.65 + Math.random() * 0.14);
+              }
               floating.setColorAt(i, tint);
             }
             floating.instanceMatrix.needsUpdate = true;
@@ -1671,16 +2107,17 @@ export default function TreeScene({
               const d = shore + fitSize * HERO_PETAL.offshore;
               heroAnchor.set(Math.cos(HERO_PETAL.azimuth) * d, 0, Math.sin(HERO_PETAL.azimuth) * d);
               const heroMat = new THREE.MeshStandardMaterial({
-                map: petalMap,
+                map: petalGeo3d ? null : petalMap,
+                vertexColors: !!petalGeo3d,
                 roughness: 0.6,
                 metalness: 0,
                 side: THREE.DoubleSide,
-                alphaTest: 0.5,
-                emissive: new THREE.Color(0xff6fae),
+                alphaTest: petalGeo3d ? 0 : 0.5,
+                emissive: new THREE.Color(PALETTE.pink),
                 emissiveIntensity: 0.3,   // ma się odcinać od tafli, nie w niej ginąć
               });
               for (const cfg of HERO_PETAL.group) {
-                const mesh = new THREE.Mesh(geo, heroMat);
+                const mesh = new THREE.Mesh(petalGeo3d ?? geo, heroMat);
                 mesh.scale.setScalar(heroSize * cfg.size);
                 root.add(mesh);
                 heroPetals.push({ mesh, cfg });
@@ -1771,7 +2208,7 @@ export default function TreeScene({
         // Górna półkula daleko za sceną. Poniżej horyzontu zasłania je
         // tafla (przy horyzoncie kryje w całości), więc nie trzeba ich
         // wycinać osobno. Migotanie i rozmiar per gwiazda w shaderze.
-        {
+        if (!BACKDROP.enabled) {
           const R = fitSize * 11;
           const sp: number[] = [];
           const ss: number[] = [];
@@ -2125,10 +2562,31 @@ export default function TreeScene({
         crownGlow.lookAt(camera.position);
       }
 
+      // Tło ze zdjęcia: za drzewem, zwrócone do kamery, linia lasu na tafli.
+      // Smuga księżyca na wodzie celuje tam, gdzie księżyc jest w obrazku.
+      if (backdrop && backdropMat) {
+        const off = main * BACKDROP.drift;
+        backdropMat.uniforms.uOffset.value = off;
+        backdrop.position.copy(camera.position)
+          .addScaledVector(fwd, backdropDist)
+          .setY(backdropWaterY + backdropH * (0.5 - BACKDROP.horizon));
+        backdrop.lookAt(camera.position.x, backdrop.position.y, camera.position.z);
+        // x księżyca na płaszczyźnie → kąt od osi patrzenia (prawo = ujemny)
+        const s = backdropMat.uniforms.uPlaneAspect.value / BACKDROP.aspect;
+        const px = s > 1 ? BACKDROP.moonX - off : (BACKDROP.moonX - off - 0.5) / s + 0.5;
+        const ang = -Math.atan(((px - 0.5) * backdropW) / backdropDist);
+        const camAz = Math.atan2(camera.position.x, camera.position.z);
+        const az = camAz + Math.PI + ang;
+        if (waterMat) {
+          (waterMat.uniforms.uMoonDir.value as THREE.Vector2).set(Math.sin(az), Math.cos(az));
+          waterMat.uniforms.uMoonVis.value = 1;
+        }
+      }
+
       // Księżyc: azymut liczony od kamery, więc przy orbicie zostaje za
       // drzewem, a offset przesuwa go w kadrze z prawej na lewą. Do tego
       // wschodzi. Ta sama pozycja idzie do smugi na wodzie i do chmur.
-      {
+      if (moonBillboards.length) {
         const t = Math.min(main / MOON_RISE_SPAN, 1);
         const e = t * t * (3 - 2 * t);
         const camAz = Math.atan2(camera.position.x, camera.position.z);
@@ -2138,7 +2596,8 @@ export default function TreeScene({
         const ex = exT * exT * (3 - 2 * exT);
         const y = moonBaseY + moonRise * e + moonDist * MOON_EXIT * ex;
         for (const b of moonBillboards) {
-          b.position.set(Math.sin(az) * moonDist, y, Math.cos(az) * moonDist);
+          const dd = moonDist + (b.userData.back ?? 0);   // tarcza za blobem stoi głębiej
+          b.position.set(Math.sin(az) * dd, y, Math.cos(az) * dd);
           b.lookAt(camera.position);
           b.visible = ex < 1;   // poza kadrem – nie ma po co rysować
         }
@@ -2308,6 +2767,7 @@ export default function TreeScene({
       renderer.setSize(el.clientWidth, el.clientHeight);
       camera.aspect = el.clientWidth / el.clientHeight;
       camera.updateProjectionMatrix();
+      fitBackdrop();
       // target kadru idzie za oknem; pole przepływu zostaje małe i kwadratowe
       sceneRT?.setSize(el.clientWidth, el.clientHeight);
       if (flowMat) flowMat.uniforms.uAspect.value = el.clientWidth / el.clientHeight;

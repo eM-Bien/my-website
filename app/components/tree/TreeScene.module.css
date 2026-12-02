@@ -6,7 +6,7 @@
   /* Prawie czerń z ledwie widoczną poświatą za koroną — granatowe tło
      zjadało kontrast różu i cień po prawej stronie drzewa ginął. */
   background:
-    radial-gradient(ellipse at 50% 32%, #050309 0%, #020105 55%, #000000 100%);
+    radial-gradient(ellipse at 50% 32%, var(--bg-dark, #04060f) 0%, var(--night, #02030a) 55%, #000000 100%);
 }
 
 /* Fixed, nie sticky: sticky kończy się razem z sekcją i woda odjeżdżałaby
@@ -46,7 +46,7 @@
   z-index: 2;
   text-align: center;
   pointer-events: none;
-  color: #f4e6ff;
+  color: #ffffff;
   font-family: var(--font-display), Arial, sans-serif;
   --sink: 0%;
 }
@@ -73,7 +73,7 @@
 .titleClip h1 {
   transform: translateY(var(--sink));
   animation: rise 2.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-  text-shadow: 0 0 24px rgba(255, 150, 220, 0.55);
+  text-shadow: 0 0 24px rgba(255, 255, 255, 0.45);
 }
 
 /* Odbicie: kopia do góry nogami, przezroczysta i rozmyta, gasnąca w dół. */

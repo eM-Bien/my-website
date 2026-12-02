@@ -5,30 +5,36 @@
 }
 
 :root {
-  --night: #050414;
-  --bg-dark: #0A084A;
-  --bg-blue-dark: #06388B;
-  --blue: #1D66BD;
-  --blue-light: #4A8DE2;
+  // Trzy kolory wiodące: czerń (ink), neonowy róż, cyjan. Scena 3D czyta
+  // --night … --pink-purple do gradientu nieba, więc nazwy zostają stare –
+  // zmieniają się tylko wartości. Motyw z własnym niebem (THEME w
+  // TreeScene.tsx, np. 'navy') nadpisuje te zmienne przy starcie sceny.
+  --night: #000000;
+  --bg-dark: #04060f;
+  --bg-blue-dark: #07233a;
+  --blue: #0f5f7a;
+  --blue-light: #2ee6ff;
 
-  --purple-dark: #3E0C66;
-  --purple: #642690;
-  --pink-purple: #9A5FB7;
+  --purple-dark: #2a0a2e;
+  --purple: #5c1050;
+  --pink-purple: #b0206e;
 
-  --moon: #A4C9F6;
-  --text: #EAF4FF;
+  --pink: #ff2d95;
+  --cyan: #2ee6ff;
+  --moon: #2ee6ff;
+  --text: #eaf6ff;
 }
 
 body {
   font-family: var(--font-display), Arial, sans-serif;
   background:
-  radial-gradient(circle at 50% 15%, #1D66BD 0%, transparent 35%),
+  radial-gradient(circle at 50% 15%, #0f5f7a 0%, transparent 35%),
   linear-gradient(
     180deg,
-    #0A084A 0%,
-    #06388B 45%,
-    #3E0C66 75%,
-    #0A084A 100%
+    #04060f 0%,
+    #07233a 45%,
+    #2a0a2e 75%,
+    #04060f 100%
   );
   color: var(--text);
 }
