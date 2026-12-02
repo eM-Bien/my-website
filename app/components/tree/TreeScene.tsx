@@ -312,6 +312,10 @@ const TITLE = {
   margin: 0.05,     // minimalny odstęp od lewej krawędzi ekranu (ułamek szerokości)
   maxScreen: 0.45,  // napis zajmuje najwyżej tyle szerokości ekranu; węższy ekran = mniejszy napis
   lift: 0.12,       // dolna krawędź napisu względem tafli (× wysokość napisu); ujemne = w wodzie
+  // Pion w KADRZE: środek bloku napisu na tej wysokości NDC (0 = środek
+  // ekranu, 1 = górna krawędź). null = zostaw na tafli wg `lift`. Z kotwicą
+  // do tafli napis siedział wysoko i wędrował z każdą zmianą kadru.
+  screenY: 0 as number | null,
   rise: 2200,       // ms wynurzania na starcie
   color: '#ffffff',
   // Poświata: szeroka, słaba i BIAŁA. Kolorowa, ciasna obwódka (poprzednio
@@ -824,6 +828,35 @@ function butterflyTexture() {
   for (const side of [-1, 1]) {
     wing(S / 2 + side * 30, 50, 27, 23);   // przednie
     wing(S / 2 + side * 21, 84, 18, 17);   // tylne
+  }
+  // Żyłki: wycinane z poświaty (destination-out), rozchodzą się z nasady
+  // skrzydła. Bez nich skrzydło to jednolita plama i nie ma skali.
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  for (const side of [-1, 1]) {
+    const vein = (x0: number, y0: number, x1: number, y1: number, bend: number) => {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo((x0 + x1) / 2, (y0 + y1) / 2 + bend, x1, y1);
+      ctx.stroke();
+    };
+    for (let k = 0; k < 5; k++) {                       // przednie
+      const a = -1.25 + k * 0.42;
+      vein(S / 2 + side * 5, 58, S / 2 + side * (5 + 50 * Math.cos(a)), 58 + 40 * Math.sin(a), -4 * side);
+    }
+    for (let k = 0; k < 3; k++) {                       // tylne
+      const a = 0.1 + k * 0.55;
+      vein(S / 2 + side * 4, 80, S / 2 + side * (4 + 34 * Math.cos(a)), 80 + 26 * Math.sin(a), 3 * side);
+    }
+  }
+  // Cienka jasna obwódka – krawędź skrzydła łapie światło.
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  for (const side of [-1, 1]) {
+    ctx.beginPath(); ctx.ellipse(S / 2 + side * 30, 50, 25, 21, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(S / 2 + side * 21, 84, 16, 15, 0, 0, Math.PI * 2); ctx.stroke();
   }
   const body = ctx.createLinearGradient(0, 28, 0, 104);
   body.addColorStop(0, 'rgba(255,255,255,0)');
@@ -2607,7 +2640,7 @@ export default function TreeScene({
         // w pionie. Kierunek lotu to pochodna trasy, skrzydła składają się
         // wokół osi ciała. Zero pracy na CPU, jeden draw call.
         {
-          const base = new THREE.PlaneGeometry(1, 1, 2, 1);
+          const base = new THREE.PlaneGeometry(1, 1, 8, 4);   // gęsto: skrzydło wygina się, nie łamie w zawiasie
           const fg = new THREE.InstancedBufferGeometry();
           fg.index = base.index;
           fg.attributes.position = base.attributes.position;
@@ -2657,20 +2690,51 @@ export default function TreeScene({
               uniform float uTime;
               varying vec2 vUv;
               varying vec3 vColor;
+              varying float vShade;
               void main() {
                 float t = uTime;
                 float ang = aA.x * t + aA.y;
+                float vPhase = aB.x * t + aB.y;
                 vec3 p = aCenter + vec3(aA.z * cos(ang),
-                                        aA.w * sin(aB.x * t + aB.y),
+                                        aA.w * sin(vPhase),
                                         aA.z * sin(ang));
                 // kierunek lotu = pochodna trasy w poziomie
                 vec2 h = normalize(vec2(-sin(ang), cos(ang)) * aA.x);
                 vec3 heading = vec3(h.x, 0.0, h.y);
                 vec3 right = vec3(-h.y, 0.0, h.x);
-                // skrzydła składają się do góry wokół osi ciała
-                float flap = sin(t * aB.z + aB.w) * 1.05;
-                vec3 local = vec3(position.x * cos(flap), position.y, abs(position.x) * sin(flap));
-                vec3 world = p + (right * local.x + heading * local.y + vec3(0.0, 1.0, 0.0) * local.z) * aScale;
+                vec3 up = vec3(0.0, 1.0, 0.0);
+
+                // Pochylenie: nos w górę, gdy motyl się wznosi (z pochodnej
+                // pionowej trasy), plus przechył do środka zakrętu – bez tego
+                // leci jak papierek na sznurku, zawsze idealnie poziomo.
+                float vy = aA.w * aB.x * cos(vPhase);
+                float vh = abs(aA.x) * aA.z;
+                float pitch = atan(vy, vh) * 0.8;
+                vec2 inward = normalize(aCenter.xz - p.xz);
+                float roll = -sign(dot(right.xz, inward)) * 0.45 + 0.15 * sin(t * 1.7 + aB.y);
+                vec3 heading2 = heading * cos(pitch) + up * sin(pitch);
+                vec3 up2 = up * cos(pitch) - heading * sin(pitch);
+                vec3 right3 = right * cos(roll) + up2 * sin(roll);
+                vec3 up3 = up2 * cos(roll) - right * sin(roll);
+
+                // Skrzydła: składają się wokół osi ciała, ale nie sztywno –
+                // faza rośnie ku końcówce (skrzydło "bije" jak bat), a tylne
+                // skrzydło idzie z opóźnieniem za przednim.
+                float w = abs(position.x) * 2.0;                   // 0 = ciało, 1 = koniec skrzydła
+                float lag = position.y < 0.0 ? 0.3 : 0.0;
+                float flap = sin(t * aB.z + aB.w - lag - w * 0.45) * 1.0;
+                float cf = cos(flap), sf = sin(flap);
+                vec3 local = vec3(position.x * cf, position.y, abs(position.x) * sf);
+                vec3 world = p + (right3 * local.x + heading2 * local.y + up3 * local.z) * aScale;
+
+                // Cieniowanie bez świateł: normalna skrzydła vs kierunek na
+                // kamerę. Skrzydło widziane z boku ciemnieje, w pełni – jaśnieje;
+                // to ta zmiana w czasie machania sprzedaje bryłę.
+                vec3 n = normalize(right3 * (-sign(position.x) * sf) + up3 * cf);
+                vec3 toCam = normalize(cameraPosition - world);
+                float f = abs(dot(n, toCam));
+                vShade = 0.45 + 0.75 * f * f + 0.25 * (1.0 - w);  // nasada zawsze trochę jaśniejsza
+
                 vUv = uv;
                 vColor = aColor;
                 gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
@@ -2680,9 +2744,12 @@ export default function TreeScene({
               uniform float uAlpha;
               varying vec2 vUv;
               varying vec3 vColor;
+              varying float vShade;
               void main() {
                 vec4 t = texture2D(uTex, vUv);
-                gl_FragColor = vec4(t.rgb * vColor * 1.4, t.a * uAlpha);
+                // przy pełnym oświetleniu lekko bieleje – jak mieniąca się łuska
+                vec3 c = mix(vColor, vec3(1.0), clamp((vShade - 1.0) * 0.6, 0.0, 0.35));
+                gl_FragColor = vec4(t.rgb * c * 1.4 * vShade, t.a * uAlpha);
               }`,
             transparent: true,
             depthWrite: false,
@@ -2993,8 +3060,23 @@ export default function TreeScene({
         // nic się nie rusza, zmienia się tylko, co ją zasłania.
         const lineAdv = titleH * TITLE.leading * (1 / 1.5) * s;   // odstęp linijek (textH ≈ 1.5·PX w canvasie)
         const refDist = cd + TITLE.dist * fitSize;               // odległość kamery od płaszczyzny referencyjnej (w poziomie)
+        // Wyrównanie w pionie: przesuwamy cały blok tak, by jego środek
+        // rzutował się na TITLE.screenY. Dwie iteracje Newtona po rzucie –
+        // zależność y→ndc nie jest liniowa przy pochylonej kamerze.
+        const yBase = titleBottom + titleH * 0.5 * s;
+        let yOff = 0;
+        if (TITLE.screenY !== null && titleLineMeshes.length) {
+          const yC = yBase + (titleLineMeshes[0].rows - 1) * lineAdv * 0.5;
+          const step = 0.1 * fitSize;
+          for (let it = 0; it < 2; it++) {
+            const n0 = titleProbe.set(px, yC + yOff, pz).project(camera).y;
+            const n1 = titleProbe.set(px, yC + yOff + step, pz).project(camera).y;
+            const d = (n1 - n0) / step;
+            if (Math.abs(d) > 1e-6) yOff += (TITLE.screenY - n0) / d;
+          }
+        }
         for (const l of titleLineMeshes) {
-          const yRef = titleBottom + titleH * 0.5 * s + (l.rows - 1 - l.row) * lineAdv;
+          const yRef = yBase + yOff + (l.rows - 1 - l.row) * lineAdv;
           const k = (cd + l.depth * fitSize) / refDist;
           const cyy = camera.position.y;
           l.mesh.position.set(cx + (px - cx) * k, cyy + (yRef - cyy) * k, cz + (pz - cz) * k);
