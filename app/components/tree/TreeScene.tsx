@@ -126,7 +126,7 @@ const CROWN_GLOW = 1.1;     // siła
 const CROWN_GLOW_SIZE = 1.6;   // średnica × szerokość korony
 // Kora: mnożnik na teksturze (1 = jak w modelu). Domyślna jest jasnoszara
 // i przy różowej koronie wygląda wypłowiale.
-const BARK_DARKEN = 0.42;
+const BARK_DARKEN = 0.5;
 // Wiatr: amplituda kołysania × wysokość drzewa. 0 = korona stoi.
 const WIND = 0.014;
 // Światło jedzie z kamerą, nie stoi w scenie: przy pełnej orbicie stałe
@@ -135,8 +135,8 @@ const WIND = 0.014;
 const LIGHT_SIDE = 0.9;
 const LIGHT_UP = 0.55;
 // Kontrast korony: ile zostaje w cieniu i ile dokłada strona oświetlona.
-const SHADE_MIN = 0.3;
-const SHADE_GAIN = 1.15;
+const SHADE_MIN = 0.42;    // ile korony zostaje w cieniu – wyżej = jaśniejsza strona nieoświetlona
+const SHADE_GAIN = 1.2;
 // Podłoże: miękka poświata pod koroną i opadłe płatki. Bez tego drzewo
 // wisi w próżni — pień kończy się w połowie kadru i nie ma się o co oprzeć.
 const GROUND_PETALS = 1200;
@@ -283,6 +283,11 @@ const TITLE = {
   width: 1.9,       // szerokość najdłuższej linijki (× rozmiar drzewa); rośnie z trackingiem, bo inaczej litery maleją
   leading: 0.95,    // odstęp między linijkami (× wysokość fontu)
   dist: 0.42,       // jak daleko ZA osią drzewa, w stronę od kamery (× rozmiar drzewa)
+  // Głębokość każdej linijki osobno (× rozmiar drzewa, dodatnie = za
+  // drzewem, ujemne = przed nim, w stronę kamery). Pozycja i rozmiar w
+  // KADRZE zostają takie, jakby wszystkie stały na `dist` – zmienia się
+  // tylko to, co je zasłania: PORT chowa się za pień, FOLIO leży na drzewie.
+  lineDepth: [0.42, -0.55],
   side: 1.4,        // przesunięcie środka napisu w LEWO kadru (× rozmiar drzewa); kadr i tak go przytnie
   margin: 0.05,     // minimalny odstęp od lewej krawędzi ekranu (ułamek szerokości)
   maxScreen: 0.45,  // napis zajmuje najwyżej tyle szerokości ekranu; węższy ekran = mniejszy napis
@@ -326,7 +331,7 @@ function titleLines(text: string): string[] {
  * nadaje mu zahaszowaną nazwę rodziny – "Unbounded" w ctx.font
  * trafiłoby w pustkę i dostalibyśmy Arial.
  */
-function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number; textFrac: number } {
+function titleTexture(text: string, only?: number): { tex: THREE.CanvasTexture; aspect: number; textFrac: number; count: number; widths: number[] } {
   const PX = 256;
   const css = getComputedStyle(document.documentElement);
   const family =
@@ -334,7 +339,8 @@ function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number;
     css.getPropertyValue('--font-display').trim() ||
     'Arial, sans-serif';
   const font = `${TITLE.weight} ${PX}px ${family}`;
-  const lines = titleLines(text.toUpperCase());
+  const allLines = titleLines(text.toUpperCase());
+  const lines = only === undefined ? allLines : [allLines[only]];
   const LINE_H = PX * TITLE.leading;
 
   const c = document.createElement('canvas');
@@ -346,7 +352,8 @@ function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number;
   };
 
   setFont();
-  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const allWidths = allLines.map((l) => ctx.measureText(l).width);
+  const widest = Math.max(...allWidths);   // wszystkie linijki w tej samej szerokości canvasu – spójna skala
   const w = Math.ceil(widest + PX * (0.8 + TITLE.glowSize));
   const textH = Math.ceil(LINE_H * (lines.length - 1) + PX * 1.5);
   // Napis nad wodą: zamiast podnosić płaszczyznę, dokładamy pusty pas pod
@@ -375,7 +382,7 @@ function titleTexture(text: string): { tex: THREE.CanvasTexture; aspect: number;
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;   // napis stoi pod kątem do kamery, bez tego się rozmywa
-  return { tex, aspect: w / h, textFrac: textH / h };
+  return { tex, aspect: w / h, textFrac: textH / h, count: allLines.length, widths: allWidths };
 }
 
 /**
@@ -870,9 +877,9 @@ export default function TreeScene({
 
     // Ambient trzymany nisko: przy 2.2 kierunek światła ginął i obrót
     // wyglądał płasko niezależnie od pozycji lamp.
-    scene.add(new THREE.AmbientLight(0x6fa8c8, 1.0));   // zimny ambient z palety
+    scene.add(new THREE.AmbientLight(0x9a8fb8, 1.3));   // ambient jaśniejszy i mniej zimny – drzewo było w cieniu
     // Pozycje ustawia pętla — obie lampy wiszą na kamerze.
-    const key = new THREE.DirectionalLight(0xffffff, 2.4);
+    const key = new THREE.DirectionalLight(0xffffff, 2.7);
     scene.add(key);
     const rim = new THREE.DirectionalLight(PALETTE.cyan, 0.7);   // kontra od strony księżyca
     scene.add(rim);
@@ -887,6 +894,7 @@ export default function TreeScene({
     let fitSize = 10;   // większy z wymiarów: szerokość vs wysokość
     let points: THREE.Points | null = null;
     let titleMesh: THREE.Mesh | null = null;
+    const titleLineMeshes: { mesh: THREE.Mesh; depth: number; row: number; rows: number }[] = [];
     // wymiary napisu i jego dolna krawędź – do dopasowania do kadru co klatkę
     let titleW = 0;
     let titleH = 0;
@@ -2053,10 +2061,10 @@ export default function TreeScene({
             // 2D wypaliłby napis tym, co akurat jest pod ręką.
             document.fonts.ready.then(() => {
               if (disposed) return;
-              const { tex, aspect, textFrac } = titleTexture(title);
+              const { tex, aspect, textFrac, count } = titleTexture(title, 0);
               titleTex = tex;
               const tw = fitSize * TITLE.width;
-              const th = tw / aspect;
+              const th = tw / aspect;        // wysokość JEDNEJ linijki (canvas na linijkę)
               titleMat = new THREE.ShaderMaterial({
                 uniforms: {
                   uMap: { value: tex },
@@ -2086,17 +2094,33 @@ export default function TreeScene({
                 depthWrite: false,
                 side: THREE.DoubleSide,   // Reflector patrzy od spodu
               });
-              titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), titleMat);
-              // lift > 0 załatwia pusty pas w teksturze; tu tylko zanurzenie
+              // Każda linijka to osobna siatka z własną teksturą, ale wspólnymi
+              // uniformami (uSink/uOpacity z titleMat) – pierwsza linijka jest
+              // "titleMesh" i steruje całością w pętli, reszta dostaje te same
+              // transformacje z poprawką na głębokość.
               titleW = tw;
               titleH = th;
               titleBottom = waterY + th * Math.min(TITLE.lift, 0) * textFrac;
-              titleMesh.position.y = titleBottom + th * 0.5;
-              titleMesh.renderOrder = 1;
-              // Warstwa 0 zostaje: kamera Reflectora widzi tylko ją i tylko tak
-              // napis trafi do odbicia. Warstwa TITLE – do osobnego przebiegu.
-              titleMesh.layers.enable(LAYER_TITLE);
-              root.add(titleMesh);
+              titleMesh = null;
+              for (let i = 0; i < count; i++) {
+                const mat = i === 0 ? titleMat : titleMat.clone();
+                if (i > 0) {
+                  const { tex: t2 } = titleTexture(title, i);
+                  mat.uniforms.uMap.value = t2;
+                  mat.uniforms.uSink = titleMat.uniforms.uSink;       // współdzielone obiekty
+                  mat.uniforms.uOpacity = titleMat.uniforms.uOpacity;
+                }
+                const m = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), mat);
+                m.position.y = titleBottom + th * 0.5;
+                m.renderOrder = 1;
+                // Warstwa 0 zostaje: kamera Reflectora widzi tylko ją i tylko tak
+                // napis trafi do odbicia. Warstwa TITLE – do osobnego przebiegu.
+                m.layers.enable(LAYER_TITLE);
+                root.add(m);
+                const depth = TITLE.lineDepth[i] ?? TITLE.dist;
+                titleLineMeshes.push({ mesh: m, depth, row: i, rows: count });
+                if (i === 0) titleMesh = m;
+              }
 
               // W trybie fluid napis jest niewidoczny podczas renderu kadru,
               // żeby nie przeszedł przez smugę – ale w odbiciu ma być. Reflector
@@ -2104,12 +2128,12 @@ export default function TreeScene({
               // odsłaniamy. Lista obiektów zewnętrznego renderu jest już
               // zbudowana, więc zewnętrzny kadr go nie złapie.
               if (fluid && water) {
-                titleMesh.visible = false;
+                for (const l of titleLineMeshes) l.mesh.visible = false;
                 const pass = water.onBeforeRender;
                 water.onBeforeRender = (...args) => {
-                  if (titleMesh) titleMesh.visible = true;
+                  for (const l of titleLineMeshes) l.mesh.visible = true;
                   pass.apply(water, args);
-                  if (titleMesh) titleMesh.visible = false;
+                  for (const l of titleLineMeshes) l.mesh.visible = false;
                 };
               }
             });
@@ -2772,8 +2796,20 @@ export default function TreeScene({
           px += dz * shift;
           pz -= dx * shift;
         }
-        titleMesh.scale.setScalar(s);
-        titleMesh.position.set(px, titleBottom + titleH * 0.5 * s, pz);
+        // Pozycja referencyjna (na TITLE.dist). Każda linijka: punkt na
+        // płaszczyźnie referencyjnej, przesunięty wzdłuż promienia od kamery
+        // na własną głębokość, ze skalą × ten sam współczynnik – w kadrze
+        // nic się nie rusza, zmienia się tylko, co ją zasłania.
+        const lineAdv = titleH * TITLE.leading * (1 / 1.5) * s;   // odstęp linijek (textH ≈ 1.5·PX w canvasie)
+        const refDist = cd + TITLE.dist * fitSize;               // odległość kamery od płaszczyzny referencyjnej (w poziomie)
+        for (const l of titleLineMeshes) {
+          const yRef = titleBottom + titleH * 0.5 * s + (l.rows - 1 - l.row) * lineAdv;
+          const k = (cd + l.depth * fitSize) / refDist;
+          const cyy = camera.position.y;
+          l.mesh.position.set(cx + (px - cx) * k, cyy + (yRef - cyy) * k, cz + (pz - cz) * k);
+          l.mesh.scale.setScalar(s * k);
+          l.mesh.rotation.y = titleMesh.rotation.y;
+        }
 
         // wynurzanie na starcie, potem zatapianie, gdy rusza orbita
         const t = Math.min(Math.max(main / TITLE_OUT, 0), 1);
@@ -2866,9 +2902,9 @@ export default function TreeScene({
           renderer.render(scene, camera);
           scene.overrideMaterial = null;
           camera.layers.set(LAYER_TITLE);
-          titleMesh.visible = true;
+          for (const l of titleLineMeshes) l.mesh.visible = true;
           renderer.render(scene, camera);
-          titleMesh.visible = false;
+          for (const l of titleLineMeshes) l.mesh.visible = false;
           camera.layers.set(0);
           renderer.autoClear = true;
         }
@@ -2907,6 +2943,7 @@ export default function TreeScene({
       renderer.dispose();
       tex.dispose();
       titleTex?.dispose();
+      for (const l of titleLineMeshes) { (l.mesh.material as THREE.ShaderMaterial).uniforms.uMap.value?.dispose?.(); }
       depthOnlyMat.dispose();
       starTex.dispose();
       flyTex.dispose();
