@@ -116,9 +116,26 @@ const KEYS: Key[] = [
 ];
 
 // Korona: kwiaty sadzone w kodzie na wierzchołkach gałęzi modelu.
-const BLOSSOMS   = 42000;   // ile kart (2 trójkąty każda, jeden draw call)
+const BLOSSOMS   = 38000;   // ile kart (2 trójkąty każda, jeden draw call); z kępami mniej = widać gałęzie
 const PETAL_SIZE = 0.028;   // bok karty × wysokość drzewa
 const BLOSSOM_FROM = 0.34;  // od jakiej wysokości drzewa zaczyna się korona
+/**
+ * Naturalność korony. Prawdziwa sakura to kępy na gałęziach z przerwami,
+ * przez które widać gałęzie – nie równomierna kula z waty. Każdy płatek ma
+ * w kępie swoje miejsce: na końcu gałązki pąki (małe, nasycone), głębiej
+ * kwiaty otwarte (większe, bledsze), w środku korony ciemniej (zacienienie).
+ */
+const CROWN = {
+  clumpScale: 0.55,   // rozmiar kęp (× wysokość drzewa); mniej = drobniejsze kępy
+  clumpGap: 0.28,     // ile korony to przerwy (0 = pełna kula, 0.6 = rzadko)
+  topBias: 1.0,       // dociążenie góry korony przy losowaniu miejsc (1 = bez); 1.4 spłaszczało czubek w pudełko
+  fill: 0.0,          // ile miejsc losować z obwiedni korony zamiast z gałęzi; 0.5 robiło z korony kulę – kształt ma iść za gałęziami
+  shell: 0.55,        // od jakiej głębokości obwiedni (0 środek … 1 skorupa) sadzić – kwiaty rosną na zewnątrz
+  budFrac: 0.3,       // ile płatków to pąki (małe, nasycone)
+  depthDark: 0.45,    // ile ciemniej w głębi korony niż na zewnątrz
+  backlight: 0.6,     // prześwit od strony światła (płatek jak bibuła)
+  emissive: 0.1,      // resztka emisji – 0.5 robiło neonową kulę
+};
 // Blask za koroną: miękka plama za drzewem (od strony przeciwnej do kamery),
 // płatki zasłaniają jej środek i zostaje obwódka. Odcina drzewo od gór,
 // chmur i księżyca, które są w tej samej palecie.
@@ -139,7 +156,7 @@ const SHADE_MIN = 0.42;    // ile korony zostaje w cieniu – wyżej = jaśniejs
 const SHADE_GAIN = 1.2;
 // Podłoże: miękka poświata pod koroną i opadłe płatki. Bez tego drzewo
 // wisi w próżni — pień kończy się w połowie kadru i nie ma się o co oprzeć.
-const GROUND_PETALS = 1200;
+const GROUND_PETALS = 350;
 const FLOAT_PETALS = 260;   // płatki dryfujące po wodzie
 const FLOAT_DRIFT = 0.012;  // zasięg dryfu × wysokość drzewa
 // Gwiazdy: kopuła daleko za drzewem, poniżej horyzontu chowa je woda.
@@ -912,6 +929,7 @@ export default function TreeScene({
     let heroSize = 0;
     let heroWaterY = 0;
     let moonBillboards: THREE.Object3D[] = [];
+    const crownEnv = new THREE.Vector3(1, 1, 0);   // (promień, półwysokość, środek y) obwiedni korony
     let mountainMat: THREE.ShaderMaterial | null = null;
     let mountainsTex: THREE.Mesh | null = null;
     let backdrop: THREE.Mesh | null = null;
@@ -1096,8 +1114,11 @@ export default function TreeScene({
       // wierzchołkach (gradient + żyłki), bez tekstury. Brak pliku = płaskie
       // karty jak dotąd, scena się nie wywala.
       gltfLoader.loadAsync('/scene/petal.glb').catch(() => null),
+      // Cały kwiat (5 płatków, ~100 tri) do korony: z bliska widać kwiaty,
+      // nie pojedyncze karty. Brak pliku = karty jak dotąd.
+      gltfLoader.loadAsync('/scene/blossom.glb').catch(() => null),
     ])
-      .then(([gltf, data, petalGltf]: [{ scene: THREE.Group }, { tips: number[][]; height: number }, { scene: THREE.Group } | null]) => {
+      .then(([gltf, data, petalGltf, blossomGltf]: [{ scene: THREE.Group }, { tips: number[][]; height: number }, { scene: THREE.Group } | null, { scene: THREE.Group } | null]) => {
         if (disposed) return;
 
         // Geometria płatka ustawiona jak PlaneGeometry (płaszczyzna XY,
@@ -1147,6 +1168,25 @@ export default function TreeScene({
             std.envMapIntensity = 0.4;
             if (/trunk|bark|branch/i.test(std.name)) {
               std.color.multiplyScalar(BARK_DARKEN);
+            }
+            // Końce gałęzi: po decymacji sterczą jako cienkie igły poza
+            // koronę. Przycinamy je do obwiedni kwiatów (elipsoida) –
+            // powyżej podstawy korony nic z gałęzi nie wystaje poza kwiaty.
+            if (/bark|branch/i.test(std.name) && !/trunk/i.test(std.name)) {
+              std.onBeforeCompile = (shader) => {
+                shader.uniforms.uEnv = { value: crownEnv };
+                shader.vertexShader = 'varying vec3 vWp;\n' + shader.vertexShader.replace(
+                  '#include <worldpos_vertex>',
+                  '#include <worldpos_vertex>\n  vWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+                shader.fragmentShader = 'varying vec3 vWp;\nuniform vec3 uEnv;\n' + shader.fragmentShader.replace(
+                  '#include <clipping_planes_fragment>',
+                  `#include <clipping_planes_fragment>
+                  {
+                    float rr = (vWp.x * vWp.x + vWp.z * vWp.z) / (uEnv.x * uEnv.x);
+                    float yy = (vWp.y - uEnv.z) / uEnv.y;
+                    if (vWp.y > uEnv.z - uEnv.y * 0.6 && rr + yy * yy > 0.92) discard;
+                  }`);
+              };
             }
           }
         });
@@ -1251,19 +1291,37 @@ export default function TreeScene({
 
           const n = spots.length / 3;
           if (n > 0) {
-            const geo = new THREE.PlaneGeometry(1, 1);
+            // Kwiat 3D: geometria z pliku, znormalizowana do średnicy 1 i
+            // obrócona tak, żeby „góra" kwiatu była w +Z jak lico karty.
+            let blossomGeo: THREE.BufferGeometry | null = null;
+            if (blossomGltf) {
+              const f: { geo: THREE.BufferGeometry | null } = { geo: null };
+              blossomGltf.scene.traverse((o: THREE.Object3D) => { const m = o as THREE.Mesh; if (m.isMesh && !f.geo) f.geo = m.geometry; });
+              if (f.geo) {
+                const g = f.geo.clone();
+                g.rotateX(Math.PI / 2);
+                g.computeBoundingBox();
+                const bb = g.boundingBox!;
+                g.translate(-(bb.min.x + bb.max.x) / 2, -(bb.min.y + bb.max.y) / 2, -(bb.min.z + bb.max.z) / 2);
+                const d = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y);
+                g.scale(1 / d, 1 / d, 1 / d);
+                blossomGeo = g;
+              }
+            }
+            const geo = blossomGeo ?? new THREE.PlaneGeometry(1, 1);
             // Lambert, nie Standard: to najdroższy materiał w scenie (43 tys.
             // kart z alphaTest, dwustronnych). PBR liczyłby GGX dla każdego
             // fragmentu, a przy roughness 0.85 wynik i tak jest matowy.
             const mat = new THREE.MeshLambertMaterial({
-              map: petalMap,
+              map: blossomGeo ? null : petalMap,
+              vertexColors: !!blossomGeo,   // kwiat 3D niesie gradient w wierzchołkach
               color: 0xffffff,          // kolor daje tinta instancji z motywu
               // Tekstura płatka jest blada (średnio 176,144,144), a światło
               // w scenie zimne — bez podbicia korona wychodzi szarobura.
               emissive: new THREE.Color(PALETTE.pink),
-              emissiveIntensity: 0.5,
+              emissiveIntensity: CROWN.emissive,
               side: THREE.DoubleSide,
-              alphaTest: 0.5,               // maska zamiast blendu: bez sortowania
+              alphaTest: blossomGeo ? 0 : 0.5,   // maska zamiast blendu: bez sortowania
               transparent: false,
             });
             // Kołysanie liczone w shaderze: 42 tys. macierzy przeliczanych
@@ -1276,7 +1334,7 @@ export default function TreeScene({
               shader.vertexShader =
                 'uniform float uTime;\nuniform float uWind;\nuniform float uH;\n' +
                 'uniform vec3 uLight;\nvarying float vShade;\n' +
-                `#define SHADE_MIN ${SHADE_MIN.toFixed(2)}\n#define SHADE_GAIN ${SHADE_GAIN.toFixed(2)}\n` +
+                `#define SHADE_MIN ${SHADE_MIN.toFixed(2)}\n#define SHADE_GAIN ${SHADE_GAIN.toFixed(2)}\n#define BACKLIGHT ${CROWN.backlight.toFixed(2)}\n` +
                 shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
                 #ifdef USE_INSTANCING
                   vec3 iPos = instanceMatrix[3].xyz;
@@ -1294,6 +1352,12 @@ export default function TreeScene({
                   // obrocie widać, z której strony pada światło.
                   vec3 outward = normalize(vec3(iPos.x, (iPos.y - uH * 0.62) * 0.8, iPos.z));
                   vShade = SHADE_MIN + SHADE_GAIN * max(dot(outward, uLight), 0.0);
+                  // Prześwit: płatek po przeciwnej stronie korony niż światło,
+                  // oglądany pod światło, jaśnieje jak bibuła. Liczony z
+                  // kierunku do kamery vs do światła – nie potrzebuje normalnej.
+                  vec3 toCam = normalize(cameraPosition - iPos);
+                  float back = max(dot(-toCam, uLight), 0.0);
+                  vShade += BACKLIGHT * back * back * (1.0 - max(dot(outward, uLight), 0.0));
                 #else
                   vShade = 1.0;
                 #endif`);
@@ -1302,33 +1366,119 @@ export default function TreeScene({
                   '#include <map_fragment>\n  diffuseColor.rgb *= vShade;');
             };
 
-            const inst = new THREE.InstancedMesh(geo, mat, BLOSSOMS);
+            // Kwiat 3D zastępuje ~3 karty: większy i mniej sztuk, a ~100 tri
+            // na sztukę zamiast 2 – budżet ~1,4 mln tri przy 14 tys.
+            const size = treeHeight * PETAL_SIZE * (blossomGeo ? 1.9 : 1);
+            const COUNT = blossomGeo ? Math.round(BLOSSOMS * 0.45) : BLOSSOMS;
+            const inst = new THREE.InstancedMesh(geo, mat, COUNT);
             const dummy = new THREE.Object3D();
             const tint = new THREE.Color();
             const base = new THREE.Vector3();
-            const size = treeHeight * PETAL_SIZE;
-            for (let i = 0; i < BLOSSOMS; i++) {
-              const k = ((Math.random() * n) | 0) * 3;
-              base.set(spots[k], spots[k + 1], spots[k + 2]);
+            // Szum wartościowy 3D do kęp – tani, deterministyczny.
+            const hash3 = (x: number, y: number, z: number) => {
+              const d = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
+              return d - Math.floor(d);
+            };
+            const noise3 = (x: number, y: number, z: number) => {
+              const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+              const fx = x - ix, fy = y - iy, fz = z - iz;
+              const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), sz = fz * fz * (3 - 2 * fz);
+              const l = (a: number, b: number, t: number) => a + (b - a) * t;
+              return l(
+                l(l(hash3(ix, iy, iz), hash3(ix + 1, iy, iz), sx), l(hash3(ix, iy + 1, iz), hash3(ix + 1, iy + 1, iz), sx), sy),
+                l(l(hash3(ix, iy, iz + 1), hash3(ix + 1, iy, iz + 1), sx), l(hash3(ix, iy + 1, iz + 1), hash3(ix + 1, iy + 1, iz + 1), sx), sy),
+                sz);
+            };
+            // zasięg korony do „głębokości": odległość od osi względem promienia
+            let crownR = 0, crownTop = -1e9, crownBase = 1e9;
+            for (let i = 0; i < n; i++) {
+              crownR = Math.max(crownR, Math.hypot(spots[i * 3], spots[i * 3 + 2]));
+              crownTop = Math.max(crownTop, spots[i * 3 + 1]);
+              crownBase = Math.min(crownBase, spots[i * 3 + 1]);
+            }
+            crownEnv.set(crownR * 1.03, (crownTop - crownBase) * 0.5 * 1.05, (crownTop + crownBase) * 0.5);
+            // Losowanie miejsc z wagą po wysokości: model ma na górze korony
+            // mało wierzchołków gałęzi (decymacja), więc równe losowanie
+            // zostawiało czubek łysy.
+            const cum = new Float32Array(n);
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+              const t = (spots[i * 3 + 1] - crownBase) / Math.max(crownTop - crownBase, 1e-3);
+              acc += 1 + (CROWN.topBias - 1) * t * t;
+              cum[i] = acc;
+            }
+            const pickSpot = () => {
+              const r = Math.random() * acc;
+              let lo = 0, hi = n - 1;
+              while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < r) lo = mid + 1; else hi = mid; }
+              return lo * 3;
+            };
+            // Miejsca z obwiedni: gałęzie modelu mają po jednej stronie i na
+            // czubku dziury (decymacja), a kwiaty i tak zasłaniają gałęzie –
+            // więc część sadzimy wprost w elipsoidzie korony, w zewnętrznej
+            // skorupie, gdzie w prawdziwym drzewie są końce gałązek.
+            const fillSpot = (out: THREE.Vector3) => {
+              let x: number, y: number, z: number, d2: number;
+              do {
+                x = Math.random() * 2 - 1; y = Math.random() * 2 - 1; z = Math.random() * 2 - 1;
+                d2 = x * x + y * y + z * z;
+              } while (d2 > 1 || d2 < CROWN.shell * CROWN.shell);
+              out.set(x * crownEnv.x, crownEnv.z + y * crownEnv.y, z * crownEnv.x);
+            };
+            const crownMidY = treeHeight * TREE_STRETCH * (BLOSSOM_FROM + 1) * 0.5;
+            const cs = 1 / (treeHeight * CROWN.clumpScale);
+            let placed = 0;
+            let tries = 0;
+            while (placed < COUNT && tries < COUNT * 6) {
+              tries++;
+              if (Math.random() < CROWN.fill) fillSpot(base);
+              else {
+                const k = pickSpot(); base.set(spots[k], spots[k + 1], spots[k + 2]);
+                // Łyse miejsca łatamy rozrzutem wokół gałęzi, nie elipsoidą:
+                // kształt korony zostaje taki jak w modelu. Rozrzut większy
+                // na górze, gdzie wierzchołków jest najmniej.
+                const t = (base.y - crownBase) / Math.max(crownTop - crownBase, 1e-3);
+                const spread = size * (1.2 + 0.8 * t * t);
+                base.x += (Math.random() - 0.5) * spread;
+                base.y += (Math.random() - 0.5) * spread * 0.6;
+                base.z += (Math.random() - 0.5) * spread;
+              }
+              // Kępy: szum po pozycji decyduje, czy tu jest kwiat. Wartość
+              // szumu niżej progu = przerwa. Dwie oktawy: duże kępy i
+              // drobniejsze podziały w nich.
+              const c = 0.65 * noise3(base.x * cs, base.y * cs, base.z * cs)
+                      + 0.35 * noise3(base.x * cs * 2.7 + 11, base.y * cs * 2.7, base.z * cs * 2.7);
+              if (c < CROWN.clumpGap) continue;
+              const dense = (c - CROWN.clumpGap) / (1 - CROWN.clumpGap);   // 0 brzeg kępy … 1 środek
               // rozrzut wokół gałązki, żeby kwiaty nie leżały na siatce
               dummy.position.set(
                 base.x + (Math.random() - 0.5) * size * 2.2,
                 base.y + (Math.random() - 0.5) * size * 1.6,
                 base.z + (Math.random() - 0.5) * size * 2.2
               );
-              dummy.rotation.set(
-                Math.random() * Math.PI,
-                Math.random() * Math.PI,
-                Math.random() * Math.PI
-              );
-              const sc = size * (0.65 + Math.random() * 0.8);
+              dummy.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+              // Pąki: na brzegach kęp i losowo – małe i nasycone. Kwiaty
+              // otwarte w środku kęp – większe, bledsze.
+              const bud = Math.random() < CROWN.budFrac * (1.3 - dense);
+              const sc = size * (bud ? 0.45 + Math.random() * 0.3 : 0.8 + Math.random() * 0.7);
               dummy.scale.set(sc, sc, sc);
               dummy.updateMatrix();
-              inst.setMatrixAt(i, dummy.matrix);
-              // odrobina wariacji, inaczej korona wygląda jak jednolita plama
-              tint.setHSL(PINK_HSL[0] + (Math.random() - 0.5) * 0.03, Math.min(1, PINK_HSL[1] * 1.05), PINK_HSL[2] + 0.02 + Math.random() * 0.16);
-              inst.setColorAt(i, tint);
+              inst.setMatrixAt(placed, dummy.matrix);
+              // Kolor po miejscu: głębia korony (blisko osi i poniżej środka)
+              // ciemniejsza – udawane zacienienie; zewnętrze jaśniejsze.
+              const radial = Math.min(1, Math.hypot(dummy.position.x, dummy.position.z) / Math.max(crownR, 1e-3));
+              const vert = Math.min(1, Math.max(0, (dummy.position.y - crownMidY) / (crownR * 0.9) + 0.5));
+              const depth = 1 - (0.6 * radial + 0.4 * vert);
+              const light = 1 - depth * CROWN.depthDark;
+              const h = PINK_HSL[0] + 0.02 + (Math.random() - 0.5) * 0.025;   // +0.02 = w fuksję (od czerwieni w stronę magenty)
+              const sat = bud ? Math.min(1, PINK_HSL[1] * 1.1) : PINK_HSL[1] * (0.55 + 0.25 * dense);
+              const lum = (bud ? PINK_HSL[2] * 0.85 : PINK_HSL[2] + 0.12 + 0.14 * dense) * light;
+              if (blossomGeo) tint.setHSL(h, sat * 0.6, Math.min(0.8, 0.35 + lum * 0.4));   // gradient jest w siatce; tinta ciemniejsza, bo wierzchołki są jasne
+              else tint.setHSL(h, sat, Math.min(0.92, lum));
+              inst.setColorAt(placed, tint);
+              placed++;
             }
+            inst.count = placed;
             inst.instanceMatrix.needsUpdate = true;
             if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
             inst.frustumCulled = false;      // bbox instancji i tak obejmuje całą koronę
