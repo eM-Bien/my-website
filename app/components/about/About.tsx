@@ -1,4 +1,5 @@
 import Reveal from "@/app/components/reveal/Reveal";
+import SplitLines from "@/app/components/split-lines/SplitLines";
 import type { Dictionary } from "@/app/dictionaries";
 import s from "./About.module.scss";
 
@@ -15,13 +16,11 @@ export default function About({ data }: { data: AboutData }) {
     <section id="o-mnie" className={s.section} aria-labelledby="about-heading">
       <Reveal id="about" className={s.inner}>
         <div className={`${s.text} swap-text`}>
-          {/* \n w słowniku = łamanie linii ("Cześć," w osobnym wierszu) */}
+          {/* \n w słowniku = łamanie linii ("Cześć," w osobnym wierszu);
+              SplitLines dzieli resztę tak, jak złamie ją przeglądarka, i
+              animuje wiersz po wierszu, gdy Reveal ustawi data-in */}
           <h2 id="about-heading" className="tb-heading">
-            {data.statement.split("\n").map((line, i) => (
-              <span key={i} className={s.line}>
-                {line}
-              </span>
-            ))}
+            <SplitLines text={data.statement} />
           </h2>
 
           <div className="tb-note">

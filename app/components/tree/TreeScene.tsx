@@ -210,6 +210,7 @@ const MOUNTAINS_3D = {
   depth: 0.8,        // rozwarstwienie pasm: bliższe ciemniejsze, dalsze jaśniejsze i w mgle
 };
 // Chmury: drugi walec za górami, kształt liczony szumem w shaderze.
+const CLOUDS = false;       // chmury wyłączone: wchodziły na księżyc, a sufit pod nim ich nie uratował
 const CLOUD_H = 3.2;        // wysokość × wysokość drzewa
 const CLOUD_COVER = 0.42;   // próg szumu: niżej = więcej chmur
 const CLOUD_SOFT = 0.22;    // miękkość krawędzi
@@ -316,7 +317,14 @@ const TITLE = {
   // ekranu, 1 = górna krawędź). null = zostaw na tafli wg `lift`. Z kotwicą
   // do tafli napis siedział wysoko i wędrował z każdą zmianą kadru.
   screenY: 0 as number | null,
-  rise: 2200,       // ms wynurzania na starcie
+  rise: 1500,       // ms wynurzania na starcie
+  spread: 0.5,      // start: linijki rozjechane w poziomie (PORT w lewo, FOLIO w prawo; × rozmiar drzewa)
+  pause: -450,      // ms przerwy po wynurzeniu, zanim linijki ruszą do siebie; ujemne = zjazd rusza jeszcze w trakcie wynurzania
+  gather: 700,      // ms zjeżdżania się w poziomie
+  stagger: 160,     // ms opóźnienia zjazdu każdej kolejnej linijki (FOLIO rusza chwilę po PORT)
+  overshoot: 1.6,   // przestrzelenie easingu (back-out): 0 = sztywne dociągnięcie, ~1 = wyraźne odbicie
+  anticipate: 0.3,  // zamach przed zjazdem: linijki najpierw odjeżdżają o tyle (× rozjazd), potem strzelają do środka
+  idle: 0.02,       // kołysanie po dojechaniu (× wysokość linijki); 0 = zamarza
   color: '#ffffff',
   // Poświata: szeroka, słaba i BIAŁA. Kolorowa, ciasna obwódka (poprzednio
   // kolor motywu, blur 0.3em, dwa przebiegi) wyglądała jak text-shadow z
@@ -324,8 +332,8 @@ const TITLE = {
   glow: 'rgba(255, 255, 255, 0.22)',
   glowSize: 0,      // promień rozmycia w em; 0 = bez poświaty
   font: '--font-title',   // zmienna CSS z layout.tsx; zapas: --font-display
-  weight: 800,
-  tracking: 0.06,   // światło międzyliterowe w em; gruby grotesk nie potrzebuje dużego
+  weight: 600,      // Fraunces: 600 – elegancki, nie plakatowy
+  tracking: 0.04,   // światło międzyliterowe w em; wersaliki serifu lubią odrobinę
 };
 
 /**
@@ -948,7 +956,7 @@ export default function TreeScene({
     let fitSize = 10;   // większy z wymiarów: szerokość vs wysokość
     let points: THREE.Points | null = null;
     let titleMesh: THREE.Mesh | null = null;
-    const titleLineMeshes: { mesh: THREE.Mesh; depth: number; row: number; rows: number }[] = [];
+    const titleLineMeshes: { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; depth: number; row: number; rows: number }[] = [];
     // wymiary napisu i jego dolna krawędź – do dopasowania do kadru co klatkę
     let titleW = 0;
     let titleH = 0;
@@ -988,6 +996,9 @@ export default function TreeScene({
     let moonBaseY = 0;
     let moonRise = 0;
     let moonDist = 0;
+    let moonEdgeR = 0;
+    const cloudGeom = { r: 0, y0: 0, h: 1 };
+    const cloudProbe = new THREE.Vector3();
     let crownGlow: THREE.Mesh | null = null;
     const crownCenter = new THREE.Vector3();
     const moonMats: { disc?: THREE.Material; halo?: THREE.ShaderMaterial } = {};
@@ -1536,7 +1547,7 @@ export default function TreeScene({
               const h = PINK_HSL[0] + 0.02 + (Math.random() - 0.5) * 0.025;   // +0.02 = w fuksję (od czerwieni w stronę magenty)
               const sat = bud ? Math.min(1, PINK_HSL[1] * 1.1) : PINK_HSL[1] * (0.55 + 0.25 * dense);
               const lum = (bud ? PINK_HSL[2] * 0.85 : PINK_HSL[2] + 0.12 + 0.14 * dense) * light;
-              if (blossomGeo) tint.setHSL(h + (Math.random() - 0.5) * 0.04, sat * (0.45 + Math.random() * 0.4), Math.min(0.8, 0.28 + lum * 0.4 + Math.random() * 0.12));   // gradient jest w siatce; tinta robi różnice między kwiatami
+              if (blossomGeo) tint.setHSL(h + (Math.random() - 0.5) * 0.04, sat * (0.4 + Math.random() * 0.35), Math.min(0.86, 0.36 + lum * 0.4 + Math.random() * 0.1));   // jaśniej: nowe kwiaty mają blady gradient jak sakura, ciemna tinta robiła z nich burak   // gradient jest w siatce; tinta robi różnice między kwiatami
               else tint.setHSL(h, sat, Math.min(0.92, lum));
               inst.setColorAt(slot, tint);
               counts[vi]++;
@@ -1873,6 +1884,7 @@ export default function TreeScene({
                     uOpacity: { value: CLOUD_OPACITY },
                     uDrift: { value: CLOUD_DRIFT },
                     uEvolve: { value: CLOUD_EVOLVE },
+                    uTop: { value: 0.95 },   // górna granica pasa chmur (uv.y); co klatkę pod dolną krawędź księżyca
                     uMoonAz: { value: MOON_AZIMUTH },
                     uMoonCol: { value: new THREE.Color(MOON_COLOR) },
                     uMoonVis: { value: 1 },
@@ -1884,7 +1896,7 @@ export default function TreeScene({
                       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
                     }`,
                   fragmentShader: `
-                    uniform float uTime, uCover, uSoft, uOpacity, uDrift, uEvolve, uMoonAz, uMoonVis;
+                    uniform float uTime, uCover, uSoft, uOpacity, uDrift, uEvolve, uMoonAz, uMoonVis, uTop;
                     uniform vec3 uDark, uLight, uRim, uMoonCol;
                     varying vec2 vUv;
                     float hash(vec3 p) {
@@ -1917,8 +1929,9 @@ export default function TreeScene({
                       vec3 p = vec3(cos(ang) * R, sin(ang) * R, vUv.y * 2.6 + uTime * uEvolve);
                       float n = fbm(p) + 0.12 * fbm(p * 3.1 + 7.0) - 0.06;
                       // chmury żyją w pasie: nic przy samych szczytach gór,
-                      // rzednące ku górze kadru
-                      float band = smoothstep(0.02, 0.28, vUv.y) * (1.0 - smoothstep(0.55, 0.95, vUv.y));
+                      // rzednące ku górze i kończące się POD księżycem (uTop) –
+                      // mają płynąć pod nim, nie przez niego
+                      float band = smoothstep(0.02, 0.22, vUv.y) * (1.0 - smoothstep(uTop - 0.15, uTop, vUv.y));
                       float d = smoothstep(uCover, uCover + uSoft, n) * band;
                       // cieniowanie: gęstsze partie ciemniejsze, brzegi
                       // podświetlone – jak od blasku za chmurą
@@ -1939,8 +1952,9 @@ export default function TreeScene({
                 })
               );
               clouds.position.y = waterY + mH2 * 0.35 + cH * 0.5;
+              cloudGeom.r = mR2 * 1.02; cloudGeom.y0 = clouds.position.y - cH * 0.5; cloudGeom.h = cH;
               clouds.renderOrder = -2;      // za górami, przed gwiazdami
-              root.add(clouds);
+              if (CLOUDS) root.add(clouds);
               cloudMat = clouds.material as THREE.ShaderMaterial;
 
               // Księżyc: tarcza + poświata, obie zawsze zwrócone do kamery
@@ -2132,6 +2146,7 @@ export default function TreeScene({
               halo.position.copy(moon.position);
               moonBaseY = moonY;
               moonRise = moonR * far * 2 * MOON_RISE;
+              moonEdgeR = blobR * far * (1 + (BLOB.enabled ? BLOB.wobble : 0));   // najniższy punkt kuli pod środkiem
               moon.renderOrder = -2.6;
               halo.renderOrder = -2.5;
               root.add(moon, halo);
@@ -2172,7 +2187,7 @@ export default function TreeScene({
                   // czerwone koło na wodzie; odbicie robi smuga w shaderze tafli
                   for (const b of moonBillboards) b.visible = false;
                   pass.apply(water, args);
-                  clouds.visible = true;
+                  clouds.visible = CLOUDS;
                   for (const b of moonBillboards) b.visible = true;
                 };
               }
@@ -2323,8 +2338,7 @@ export default function TreeScene({
                 if (i > 0) {
                   const { tex: t2 } = titleTexture(title, i);
                   mat.uniforms.uMap.value = t2;
-                  mat.uniforms.uSink = titleMat.uniforms.uSink;       // współdzielone obiekty
-                  mat.uniforms.uOpacity = titleMat.uniforms.uOpacity;
+                  mat.uniforms.uOpacity = titleMat.uniforms.uOpacity;   // współdzielony obiekt; uSink zostaje osobny – linijki wynurzają się z przesunięciem
                 }
                 const m = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), mat);
                 m.position.y = titleBottom + th * 0.5;
@@ -2334,7 +2348,7 @@ export default function TreeScene({
                 m.layers.enable(LAYER_TITLE);
                 root.add(m);
                 const depth = TITLE.lineDepth[i] ?? TITLE.dist;
-                titleLineMeshes.push({ mesh: m, depth, row: i, rows: count });
+                titleLineMeshes.push({ mesh: m, mat, depth, row: i, rows: count });
                 if (i === 0) titleMesh = m;
               }
 
@@ -3004,6 +3018,20 @@ export default function TreeScene({
         if (cloudMat) cloudMat.uniforms.uMoonVis.value = vis;
         if (waterMat) (waterMat.uniforms.uMoonDir.value as THREE.Vector2).set(Math.sin(az), Math.cos(az));
         if (cloudMat) cloudMat.uniforms.uMoonAz.value = az;
+        // Sufit chmur: w KADRZE pod dolną krawędzią kuli. Rzutujemy jej
+        // spód, potem szukamy wysokości na walcu chmur (przy tym samym
+        // azymucie), która rzutuje się tak samo – dwa punkty, bo zależność
+        // y→ndc na stałej głębi jest liniowa. Liczone co klatkę: kamera
+        // i księżyc się ruszają, stała z czasu budowy sceny nie trafiała.
+        if (cloudMat && cloudGeom.h > 0) {
+          camera.updateMatrixWorld();
+          const nMoon = cloudProbe.set(Math.sin(az) * moonDist, y - moonEdgeR, Math.cos(az) * moonDist).project(camera).y;
+          const cx = Math.sin(az) * cloudGeom.r, cz = Math.cos(az) * cloudGeom.r;
+          const n0 = cloudProbe.set(cx, cloudGeom.y0, cz).project(camera).y;
+          const n1 = cloudProbe.set(cx, cloudGeom.y0 + cloudGeom.h, cz).project(camera).y;
+          const top = (nMoon - n0) / Math.max(n1 - n0, 1e-4) - 0.03;
+          cloudMat.uniforms.uTop.value = Math.min(0.95, Math.max(0.2, top));
+        }
         if (mountainMat) {
           (mountainMat.uniforms.uMoonDir.value as THREE.Vector3).set(Math.sin(az), 0.35, Math.cos(az));
           mountainMat.uniforms.uMoonVis.value = vis;
@@ -3075,21 +3103,50 @@ export default function TreeScene({
             if (Math.abs(d) > 1e-6) yOff += (TITLE.screenY - n0) / d;
           }
         }
-        for (const l of titleLineMeshes) {
-          const yRef = yBase + yOff + (l.rows - 1 - l.row) * lineAdv;
-          const k = (cd + l.depth * fitSize) / refDist;
-          const cyy = camera.position.y;
-          l.mesh.position.set(cx + (px - cx) * k, cyy + (yRef - cyy) * k, cz + (pz - cz) * k);
-          l.mesh.scale.setScalar(s * k);
-          l.mesh.rotation.y = titleMesh.rotation.y;
-        }
-
-        // wynurzanie na starcie, potem zatapianie, gdy rusza orbita
+        // Sekwencja startu, per linijka (każda kolejna z opóźnieniem):
+        // wynurzanie z przestrzeleniem → zjazd w poziomie też z przestrzeleniem,
+        // z pochyleniem w stronę ruchu → lekkie kołysanie w miejscu. Easing
+        // liniowy/in-out wyglądał jak suwak w panelu: ruch żywy ma rozpęd,
+        // przestrzelenie i nigdy nie stoi idealnie nieruchomo.
+        const backOut = (x: number, c: number) => 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2);
+        // zatapianie, gdy rusza orbita
         const t = Math.min(Math.max(main / TITLE_OUT, 0), 1);
         const out = t * t * (3 - 2 * t);
-        const intro = reduce ? 1 : Math.min((now - t0) / TITLE.rise, 1);
-        const up = 1 - Math.pow(1 - intro, 3);
-        titleMat.uniforms.uSink.value = Math.max(out, 1 - up);
+        const c = TITLE.overshoot;
+        for (const l of titleLineMeshes) {
+          // wynurzanie jak od początku: wspólne dla linijek, ease-out cubic, bez odbicia
+          const rT = reduce ? 1 : Math.min(Math.max((now - t0) / TITLE.rise, 0), 1);
+          const r = 1 - Math.pow(1 - rT, 3);
+          const tl = now - t0 - l.row * TITLE.stagger;    // opóźnienie dotyczy tylko zjazdu w poziomie
+          const gT = reduce ? 1 : Math.min(Math.max((tl - TITLE.rise - TITLE.pause) / TITLE.gather, 0), 1);
+          // zjazd: zamach (odjazd od siebie) → strzał do środka → odbicie.
+          // Trzy różne tempa w jednym ruchu – to to, czego brakowało, żeby nie
+          // wyglądał jak jeden suwak.
+          const A = 0.28;                                   // ułamek czasu na zamach
+          const g = gT < A
+            ? -TITLE.anticipate * Math.sin(Math.PI * gT / A) * (gT / A)
+            : backOut((gT - A) / (1 - A), c);
+          const settled = reduce ? 1 : Math.min(Math.max((tl - TITLE.rise - TITLE.pause - TITLE.gather) / 800, 0), 1);
+
+          const side = (l.row - (l.rows - 1) / 2) * 2;      // -1 górna, +1 dolna
+          const lineH = titleH * s / 1.5;
+          const idle = TITLE.idle * settled * lineH;
+          const bobY = Math.sin(now * 0.0011 + l.row * 2.1) * idle;
+          const bobX = Math.sin(now * 0.0007 + l.row * 1.3) * idle * 0.6;
+          // przestrzelenie wynurzania: nad 1 nie da się zsunąć maski, więc
+          // podnosimy całą siatkę
+          const over = Math.max(r - 1, 0) * lineH;
+
+          const yRef = yBase + yOff + (l.rows - 1 - l.row) * lineAdv + over + bobY;
+          const k = (cd + l.depth * fitSize) / refDist;
+          const cyy = camera.position.y;
+          const lat = side * TITLE.spread * fitSize * s * (1 - g) + bobX;
+          const lx = px + dz * lat, lz = pz - dx * lat;
+          l.mesh.position.set(cx + (lx - cx) * k, cyy + (yRef - cyy) * k, cz + (lz - cz) * k);
+          l.mesh.scale.setScalar(s * k);
+          l.mesh.rotation.y = titleMesh.rotation.y;
+          l.mat.uniforms.uSink.value = Math.max(out, Math.min(1 - r, 1));
+        }
         titleMat.uniforms.uOpacity.value = 1 - out;
       }
       // Widoczność tekstów: zmienne CSS na sekcji, czytane przez SceneText.
@@ -3107,16 +3164,30 @@ export default function TreeScene({
           sectionEl.style.setProperty(yName, y);
         }
       };
+      // Wjazd wierszy nagłówka (SplitLines, klatki w globals.scss): nazwa
+      // klatek, gdy blok zaczyna wchodzić; `none`, gdy użytkownik wróci
+      // scrollem nad jego start – wtedy następne wejście gra od nowa.
+      const animVar = (name: string, on: boolean) => {
+        const r = `${name}-rise`, sl = `${name}-slide`;
+        const v = on ? 'tb-rise' : 'none', w = on ? 'tb-slide' : 'none';
+        if (lastVars.get(r) !== v) {
+          lastVars.set(r, v); lastVars.set(sl, w);
+          sectionEl.style.setProperty(r, v);
+          sectionEl.style.setProperty(sl, w);
+        }
+      };
       for (let i = 0; i < CAPTIONS.length; i++) {
         const c = CAPTIONS[i];
         const fadeIn = Math.min(Math.max((main - c.from) / CAPTION_FADE, 0), 1);
         const fadeOut = 1 - Math.min(Math.max((main - (c.to - CAPTION_FADE)) / CAPTION_FADE, 0), 1);
         const a = Math.min(fadeIn, fadeOut);
         fadeVar(`--cap-${i}`, a * a * (3 - 2 * a), 20);
+        animVar(`--cap-${i}`, fadeIn > 0);
       }
       {
         const t = Math.min(Math.max((main - COPY_FROM) / COPY_SPAN, 0), 1);
         fadeVar('--copy', t * (1 - tail), 24);   // gaśnie, gdy kamera schodzi do wody
+        animVar('--copy', t > 0);
       }
 
       uTime.value = reduce ? 0 : (now - t0) / 1000;

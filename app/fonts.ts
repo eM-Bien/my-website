@@ -1,4 +1,4 @@
-import { Inter, Montserrat, Unbounded } from "next/font/google";
+import { Fraunces, Inter, Montserrat, Unbounded } from "next/font/google";
 
 /**
  * Fonty w jednym miejscu, bo root layouty są dwa – (site) i (lab) – i oba
@@ -12,10 +12,13 @@ const display = Unbounded({
   subsets: ["latin", "latin-ext"], // latin-ext = polskie ą, ę, ś, ż
 });
 
-/** Tytuł w scenie 3D – ten sam Unbounded, osobna zmienna zostaje na wypadek zmiany. */
-const title = Unbounded({
+/** Tytuł w scenie 3D i nagłówki – Fraunces: serif o dużym kontraście,
+ *  font zmienny 100–900 z osiami SOFT (miękkość) i opsz (rozmiar optyczny).
+ *  Okładkowy, elegancki – pasuje do nocnej sceny, nie kłóci się z neonem. */
+const title = Fraunces({
   variable: "--font-title",
   subsets: ["latin", "latin-ext"],
+  axes: ["SOFT", "opsz"],
 });
 
 /** Montserrat – podpisy i bloki tekstu. Font zmienny, cała oś 100–900. */

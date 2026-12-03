@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import SplitLines from "@/app/components/split-lines/SplitLines";
 import s from "./TreeScene.module.css";
 
 /**
@@ -14,16 +15,22 @@ import s from "./TreeScene.module.css";
 const fade = (name: string, restPx: number) => ({
   opacity: `var(${name}, 0)`,
   transform: `translateY(var(${name}-y, ${restPx}px))`,
-});
+  // wjazd wierszy nagłówka (SplitLines): pętla ustawia na sekcji
+  // --cap-N-rise / --cap-N-slide = nazwa klatek albo none
+  "--tb-rise": `var(${name}-rise, none)`,
+  "--tb-slide": `var(${name}-slide, none)`,
+}) as CSSProperties;
 
 /** Podpis przy drzewie. Parzyste indeksy po lewej, nieparzyste po prawej. */
-export function SceneCaption({ index, children }: { index: number; children: ReactNode }) {
+export function SceneCaption({ index, children }: { index: number; children: string }) {
   return (
     <div
       className={`${s.caption} ${index % 2 === 0 ? s.captionLeft : s.captionRight}`}
       style={fade(`--cap-${index}`, 20)}
     >
-      <p>{children}</p>
+      <p>
+        <SplitLines text={children} />
+      </p>
     </div>
   );
 }
@@ -32,7 +39,9 @@ export function SceneCaption({ index, children }: { index: number; children: Rea
 function TextBlock({ heading, children }: { heading: string; children: ReactNode }) {
   return (
     <>
-      <h2 className="tb-heading">{heading}</h2>
+      <h2 className="tb-heading">
+        <SplitLines text={heading} />
+      </h2>
       <div className="tb-note">
         <span className="tb-mark" aria-hidden="true">
           *

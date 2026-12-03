@@ -97,11 +97,12 @@ body {
 // dwie kopie, które by się rozjechały.
 .tb-heading {
   margin: 0;
-  font-family: var(--font-caption), Arial, sans-serif;
+  font-family: var(--font-title), var(--font-caption), Georgia, serif;   /* Fraunces – ten sam co PORTFOLIO w scenie */
   font-size: clamp(1.8rem, 0.6rem + 3vw, 3.8rem);
-  font-weight: 900;
-  line-height: 0.95;
-  letter-spacing: -0.01em;
+  font-weight: 600;          /* serif: 900 robi się ciężki jak plakat, 600 zostaje elegancki */
+  font-variation-settings: "SOFT" 60, "opsz" 144;   /* miękkie zakończenia, cięcie display */
+  line-height: 1.02;
+  letter-spacing: 0.01em;
   text-transform: uppercase;
   text-shadow: 0 0 24px rgba(0, 0, 0, 0.5);
 }
@@ -143,4 +144,43 @@ body {
   .tb-note {
     grid-template-columns: 2rem minmax(0, 1fr);
   }
+}
+
+/* ── Wjazd nagłówków wiersz po wierszu (SplitLines) ───────────────────
+   Ta sama choreografia co PORT/FOLIO w scenie: wiersz wynurza się spod
+   swojej linii (maska na .tb-line), stoi rozjechany w poziomie – parzyste
+   w lewo, nieparzyste w prawo – robi krótki zamach i strzela na miejsce
+   z przestrzeleniem. Kto odpala: ten, kto ustawi --tb-rise/--tb-slide na
+   nazwy klatek (sekcja sceny z pętli renderującej, Reveal przez [data-in]).
+   Dopóki są "none", wiersz stoi w stanie końcowym. */
+.tb-line {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.06em;      /* ogonki (g, j, y) nie mają się ucinać maską */
+  margin-bottom: -0.06em;
+  animation: var(--tb-slide, none) 1.5s both;
+  animation-delay: calc(var(--i, 0) * 140ms);
+}
+.tb-line-in {
+  display: block;
+  animation: var(--tb-rise, none) 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 140ms);
+}
+[data-in] {
+  --tb-rise: tb-rise;
+  --tb-slide: tb-slide;
+}
+@keyframes tb-rise {
+  from { transform: translateY(110%); }
+  to   { transform: none; }
+}
+@keyframes tb-slide {
+  0%   { transform: translateX(calc(var(--dir, 1) * 0.9em)); animation-timing-function: linear; }
+  42%  { transform: translateX(calc(var(--dir, 1) * 0.9em)); animation-timing-function: ease-in; }     /* czeka na wynurzenie */
+  54%  { transform: translateX(calc(var(--dir, 1) * 1.15em)); animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1); } /* zamach */
+  82%  { transform: translateX(calc(var(--dir, 1) * -0.12em)); animation-timing-function: ease-out; }  /* przestrzelenie */
+  100% { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tb-line, .tb-line-in { animation: none; }
 }

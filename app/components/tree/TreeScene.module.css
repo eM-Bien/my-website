@@ -152,7 +152,8 @@
   opacity: 0;
   color: #fff;
   /* Ciężki grotesk, wersaliki, ciasna interlinia – plakat, nie akapit. */
-  font-family: var(--font-caption), Arial, sans-serif;
+  font-family: var(--font-title), var(--font-caption), Georgia, serif;   /* Fraunces – ten sam co PORTFOLIO w scenie */
+  font-variation-settings: "SOFT" 60, "opsz" 144;
   text-transform: uppercase;
 }
 
@@ -175,9 +176,9 @@
   /* Sufit obniżony, żeby najdłuższe słowo mieściło się w kolumnie także
      na ~1200px; szerzej i tak wygląda na duże. */
   font-size: clamp(1.6rem, 0.6rem + 3vw, 3.8rem);
-  font-weight: 900;
-  line-height: 0.95;         /* wiersze niemal na styk, jak na plakacie */
-  letter-spacing: -0.01em;   /* Black bez ujemnego trackingu wygląda na rozstrzelony */
+  font-weight: 600;          /* serif: 900 robi się ciężki jak plakat, 600 zostaje elegancki */
+  line-height: 1.02;
+  letter-spacing: 0.02em;    /* wersaliki serifu potrzebują odrobiny światła */
   text-shadow: 0 0 24px rgba(0, 0, 0, 0.5);   /* czytelność na jasnej koronie */
 }
 
