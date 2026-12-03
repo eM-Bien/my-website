@@ -1251,7 +1251,7 @@ export default function TreeScene({
     let fitSize = 10;   // większy z wymiarów: szerokość vs wysokość
     let points: THREE.Points | null = null;
     let titleMesh: THREE.Mesh | null = null;
-    const titleLineMeshes: { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; depth: number; row: number; rows: number }[] = [];
+    const titleLineMeshes: { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; depth: number; row: number; rows: number; flatPos: THREE.Vector3; flatScale: number }[] = [];
     // wymiary napisu i jego dolna krawędź – do dopasowania do kadru co klatkę
     let titleW = 0;
     let titleH = 0;
@@ -2991,7 +2991,7 @@ export default function TreeScene({
                 m.layers.enable(LAYER_TITLE);
                 root.add(m);
                 const depth = TITLE.lineDepth[i] ?? TITLE.dist;
-                titleLineMeshes.push({ mesh: m, mat, depth, row: i, rows: count });
+                titleLineMeshes.push({ mesh: m, mat, depth, row: i, rows: count, flatPos: new THREE.Vector3(), flatScale: 1 });
                 if (i === 0) titleMesh = m;
               }
 
@@ -3007,6 +3007,21 @@ export default function TreeScene({
                   for (const l of titleLineMeshes) l.mesh.visible = true;
                   pass.apply(water, args);
                   for (const l of titleLineMeshes) l.mesh.visible = false;
+                };
+              }
+              // Odbicie: linijki stoją na różnych głębokościach, dopasowanych
+              // do kadru GŁÓWNEJ kamery – lustro patrzy spod wody i dla niego
+              // się rozjeżdżają (nachodzą na siebie). Na czas renderu odbicia
+              // stawiamy je płasko, na płaszczyźnie referencyjnej.
+              if (water) {
+                const pass = water.onBeforeRender;
+                const keepPos = new THREE.Vector3();
+                let keepScale = 1;
+                water.onBeforeRender = (...args) => {
+                  const saved = titleLineMeshes.map((l) => ({ p: l.mesh.position.clone(), s: l.mesh.scale.x }));
+                  for (const l of titleLineMeshes) { l.mesh.position.copy(l.flatPos); l.mesh.scale.setScalar(l.flatScale); l.mesh.updateMatrixWorld(); }
+                  pass.apply(water, args);
+                  titleLineMeshes.forEach((l, i) => { keepPos.copy(saved[i].p); keepScale = saved[i].s; l.mesh.position.copy(keepPos); l.mesh.scale.setScalar(keepScale); l.mesh.updateMatrixWorld(); });
                 };
               }
             });
@@ -3793,6 +3808,8 @@ export default function TreeScene({
           const lx = px + dz * lat, lz = pz - dx * lat;
           l.mesh.position.set(cx + (lx - cx) * k, cyy + (yRef - cyy) * k, cz + (lz - cz) * k);
           l.mesh.scale.setScalar(s * k);
+          l.flatPos.set(lx, yRef, lz);   // dla odbicia: wszystkie linijki na jednej płaszczyźnie
+          l.flatScale = s;
           l.mesh.rotation.y = titleMesh.rotation.y;
           l.mat.uniforms.uSink.value = Math.max(out, Math.min(1 - r, 1));
         }
