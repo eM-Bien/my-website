@@ -126,7 +126,7 @@ const BLOSSOMS   = 5000;    // ile kart; od wejścia obłoków (PUFFS) kwiaty to
  */
 const PUFFS = {
   enabled: true,
-  count: 8000,         // ile obłoków; duże wyglądały topornie – dużo małych czyta się jak kępy kwiatów
+  count: 10000,        // ile obłoków (w tym czapki na końcach gałęzi); dużo małych czyta się jak kępy kwiatów
   size: 0.03,          // średni promień × wysokość drzewa
   jitter: 0.4,         // rozrzut rozmiaru (±)
   outerBoost: 0.3,     // obłoki na obrzeżu korony większe o tyle (× rad)
@@ -268,7 +268,7 @@ const MOON_FADE_SPAN = 0.18;   // w jakiej części scrolla trwa wyjście
 // lekko w górę (ostatni klucz) leży ~30° nad poziomem. Wychodzi z zapasem.
 const MOON_EXIT = 0.75;
 const MOON_AZIMUTH = Math.PI - 0.5;  // pozycja startowa (nadpisywana w pętli)
-const MOON_SIZE = 0.34;        // promień tarczy = MOON_SIZE × wysokość drzewa × 5
+const MOON_SIZE = 0.44;        // promień tarczy = MOON_SIZE × wysokość drzewa × 5
 const MOON_ELEV = 0.55;        // ile tarczy wystaje ponad szczyty na starcie (0..1)
 const MOON_RISE = 0.5;         // o ile średnic wznosi się do końca scrolla
 const MOON_RISE_SPAN = 0.7;    // w jakiej części scrolla trwa wznoszenie
@@ -908,6 +908,7 @@ function buildStylizedTree() {
   const group = new THREE.Group();
   const tips: number[][] = [];
   const canopy: number[] = [];   // punkty na końcówkach gałęzi: tu rosną obłoki
+  const caps: number[] = [];     // same końce gałęzi: dostają obłoki na pewno, bez losowania
   const sample = (curve: THREE.Curve<THREE.Vector3>, from: number, n: number) => {
     const p = new THREE.Vector3();
     for (let i = 0; i < n; i++) { curve.getPointAt(from + (1 - from) * (i / Math.max(n - 1, 1)), p); canopy.push(p.x, p.y, p.z); }
@@ -917,6 +918,8 @@ function buildStylizedTree() {
     for (let i = 0; i < extra; i++) { curve.getPointAt(0.75 + 0.25 * (i / Math.max(extra - 1, 1)), p); canopy.push(p.x, p.y, p.z); }
     curve.getPointAt(1, p);
     for (let i = 0; i < 3; i++) canopy.push(p.x, p.y, p.z);   // sam koniec ×3
+    caps.push(p.x, p.y, p.z);
+    curve.getPointAt(0.9, p); caps.push(p.x, p.y, p.z);
   };
 
   /** Rura o zmiennym promieniu wzdłuż krzywej, z sękami. */
@@ -948,6 +951,9 @@ function buildStylizedTree() {
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = name;
+    // gałązki służą tylko jako szkielet pod obłoki – rysowane wystawały
+    // z korony jak druciki, więc ich nie renderujemy
+    if (name === 'branch_twig') mesh.visible = false;
     group.add(mesh);
     return curve;
   };
@@ -1006,24 +1012,26 @@ function buildStylizedTree() {
       const tan = br.getTangentAt(Math.min(tt, 0.95)); tan.y = 0; tan.normalize();
       const side = (m % 2 ? 1 : -1) * (0.5 + rnd() * 0.6);
       const d2 = tan.clone().applyAxisAngle(up, side).normalize();
-      const l2 = len * (0.28 + rnd() * 0.18);
+      const l2 = len * (0.24 + rnd() * 0.16);
       const p2 = [
         s0.clone(),
-        s0.clone().addScaledVector(d2, l2 * 0.45).addScaledVector(up, l2 * 0.35),
-        s0.clone().addScaledVector(d2, l2).addScaledVector(up, l2 * 0.3),
+        s0.clone().addScaledVector(d2, l2 * 0.45).addScaledVector(up, l2 * 0.28),
+        s0.clone().addScaledVector(d2, l2).addScaledVector(up, l2 * 0.18),
       ];
       const sub = tube(p2, r0 * (0.55 - 0.1 * m), 0.03, 14, 8, 0.1, branchMat, 'branch_sub');
       tips.push([p2[2].x, p2[2].y, p2[2].z]);
       sample(sub, 0.2, 10);
+      { const q = new THREE.Vector3(); for (let i = 0; i < 3; i++) { sub.getPointAt(0.55 + 0.15 * i, q); caps.push(q.x, q.y, q.z); } }
       // gałązki: dwie, krótkie – dają gęstość punktów pod obłoki
       for (let q = 0; q < 2; q++) {
         const s1 = p2[1].clone().lerp(p2[2], 0.3 + 0.5 * q);
         const d3 = d2.clone().applyAxisAngle(up, (rnd() - 0.5) * 1.6).normalize();
-        const l3 = l2 * (0.35 + rnd() * 0.25);
+        const l3 = l2 * (0.22 + rnd() * 0.18);
         const p3 = [s1.clone(), s1.clone().addScaledVector(d3, l3 * 0.5).addScaledVector(up, l3 * 0.4), s1.clone().addScaledVector(d3, l3).addScaledVector(up, l3 * 0.25)];
         const twig = tube(p3, 0.05, 0.02, 8, 6, 0, branchMat, 'branch_twig');
         tips.push([p3[2].x, p3[2].y, p3[2].z]);
         sample(twig, 0.0, 6);
+        { const q = new THREE.Vector3(); for (let i = 1; i <= 4; i++) { twig.getPointAt(i / 5, q); caps.push(q.x, q.y, q.z); } }   // cała gałązka w obłokach
       }
     }
   }
@@ -1082,7 +1090,7 @@ function buildStylizedTree() {
       sample(sub, 0.3, 7);
     }
   }
-  return { scene: group, tips, height: H, canopy };
+  return { scene: group, tips, height: H, canopy, caps };
 }
 
 /** Motyl z dwóch par skrzydeł, miękkie krawędzie – pod additive świeci sam. */
@@ -1975,6 +1983,25 @@ export default function TreeScene({
               const puffCounts = puffInsts.map(() => 0);
               const placedP: { x: number; y: number; z: number; r: number; slot?: number; vi?: number }[] = [];
               const pd = new THREE.Object3D();
+              // Czapki: każdy koniec gałęzi dostaje 3 obłoki wprost, bez
+              // testu odstępu – losowe sadzenie zostawiało sterczące czubki.
+              const caps: number[] = built ? built.caps : [];
+              for (let k = 0; k < caps.length; k += 3) {
+                for (let q = 0; q < 2; q++) {
+                  const r = treeHeight * PUFFS.size * (1.1 + Math.random() * 0.5);
+                  const sp = r * 1.1;
+                  const x = caps[k] + (Math.random() - 0.5) * sp, y = caps[k + 1] + (Math.random() - 0.3) * sp, z = caps[k + 2] + (Math.random() - 0.5) * sp;
+                  const vi = (Math.random() * puffInsts.length) | 0;
+                  const inst = puffInsts[vi];
+                  if (puffCounts[vi] >= inst.count) continue;
+                  placedP.push({ x, y, z, r, slot: puffCounts[vi], vi });
+                  pd.position.set(x, y, z);
+                  pd.rotation.set((Math.random() - 0.5) * 0.5, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.5);
+                  pd.scale.setScalar(r);
+                  pd.updateMatrix();
+                  inst.setMatrixAt(puffCounts[vi]++, pd.matrix);
+                }
+              }
               let pTries = 0;
               while (placedP.length < PUFFS.count && pTries < PUFFS.count * 30) {
                 pTries++;
