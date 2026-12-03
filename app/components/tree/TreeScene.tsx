@@ -148,6 +148,23 @@ const PUFFS = {
   lit: 0.0, mid: 0.0, shadow: 0.0, rimCol: 0.0,   // nadpisywane niżej z palety
 };
 PUFFS.lit = hexMix(hexMix(PALETTE.pink, 0xffffff, 0.38), 0xffe0b0, 0.2);   // światło: jaśniejszy róż, lekko ciepły, bez bieli
+/**
+ * Korona jako obłok/mgła – "baśniowo, mistycznie". Kształt zostaje (punkty z
+ * generatora), ale zamiast twardych kulek: miękkie, zaszumione sprite'y
+ * świecące addytywnie, cieniowane po bryle całej korony, z lekkim dryfem.
+ * Pod spodem rdzeń z przyciemnionych obłoków (PUFFS) daje głębię i zasłania.
+ */
+const MIST = {
+  enabled: true,
+  scale: 2.4,          // promień sprite'a × promień obłoku, na którym siedzi
+  alpha: 0.085,        // krycie jednego sprite'a (addytywnie – sumuje się warstwami)
+  drift: 0.35,         // dryf w czasie (× promień)
+  driftSpeed: 0.25,
+  glow: 1.0,           // ogólna jasność mgły
+  coreScale: 0.7,      // rdzeń: obłoki mniejsze…
+  coreDim: 0.45,       // …i ciemniejsze (mnożnik kolorów PUFFS)
+  edge: 1.0,           // ile mgły na obrzeżu korony vs w środku (1 = równo, 2 = brzeg mocniej)
+};
 PUFFS.mid = hexMix(hexMix(PALETTE.pink, 0xffffff, 0.2), PALETTE.ink, 0.15);   // półcień: róż przygaszony granatem
 PUFFS.shadow = hexMix(hexMix(PALETTE.pink, PALETTE.ink, 0.7), 0x2a1050, 0.35);   // cień: głęboki chłodny fiolet
 PUFFS.rimCol = hexMix(PALETTE.pink, 0xffffff, 0.15);
@@ -1903,8 +1920,8 @@ export default function TreeScene({
                   uWind: { value: treeHeight * WIND * PUFFS.sway },
                   uH: { value: treeHeight },
                   uCrown: { value: new THREE.Vector3() },   // środek korony (ustawiany po sadzeniu)
-                  uLit: { value: toV3(PUFFS.lit) }, uMid: { value: toV3(PUFFS.mid) },
-                  uShadow: { value: toV3(PUFFS.shadow) }, uRimCol: { value: toV3(PUFFS.rimCol) },
+                  uLit: { value: toV3(PUFFS.lit).multiplyScalar(MIST.enabled ? MIST.coreDim : 1) }, uMid: { value: toV3(PUFFS.mid).multiplyScalar(MIST.enabled ? MIST.coreDim : 1) },
+                  uShadow: { value: toV3(PUFFS.shadow).multiplyScalar(MIST.enabled ? MIST.coreDim : 1) }, uRimCol: { value: toV3(PUFFS.rimCol).multiplyScalar(MIST.enabled ? MIST.coreDim * 0.6 : 1) },
                 },
                 vertexShader: `
                   uniform float uTime, uWind, uH;
@@ -2065,6 +2082,115 @@ export default function TreeScene({
                 inst.layers.enable(LAYER_OCCLUDER);
                 root.add(inst);
               });
+
+              // ── mgła (MIST): sprite na każdym obłoku ────────────────────
+              if (MIST.enabled && placedP.length) {
+                // rdzeń: zmniejsz macierze obłoków
+                if (MIST.coreScale !== 1) {
+                  const m4 = new THREE.Matrix4();
+                  for (const q of placedP) {
+                    if (q.slot === undefined || q.vi === undefined) continue;
+                    const inst = puffInsts[q.vi];
+                    inst.getMatrixAt(q.slot, m4);
+                    const sc = new THREE.Vector3().setFromMatrixScale(m4).multiplyScalar(MIST.coreScale);
+                    const rot = new THREE.Quaternion().setFromRotationMatrix(m4);
+                    m4.compose(new THREE.Vector3(q.x, q.y, q.z), rot, sc);
+                    inst.setMatrixAt(q.slot, m4);
+                  }
+                  puffInsts.forEach((inst) => { inst.instanceMatrix.needsUpdate = true; });
+                }
+                // tekstura: miękki dysk × szum – kłębek, nie kropka
+                const mistTex = (() => {
+                  const S = 128;
+                  const c = document.createElement('canvas'); c.width = c.height = S;
+                  const ctx = c.getContext('2d')!;
+                  const img = ctx.createImageData(S, S);
+                  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+                    const u = (x + 0.5) / S * 2 - 1, v = (y + 0.5) / S * 2 - 1;
+                    const r = Math.hypot(u, v);
+                    const n = 0.6 * noise3(u * 3.1 + 5, v * 3.1 + 7, 0.3) + 0.4 * noise3(u * 7.3 + 2, v * 7.3 + 9, 1.7);
+                    const edge = Math.max(0, 1 - r / (0.55 + 0.45 * n));
+                    const a = Math.pow(edge, 1.6) * (0.55 + 0.45 * n);
+                    const i = (y * S + x) * 4;
+                    img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+                    img.data[i + 3] = Math.round(Math.min(1, a) * 255);
+                  }
+                  ctx.putImageData(img, 0, 0);
+                  const t = new THREE.CanvasTexture(c);
+                  return t;
+                })();
+                const mg = new THREE.InstancedBufferGeometry();
+                const quad = new THREE.PlaneGeometry(2, 2);
+                mg.index = quad.index; mg.attributes.position = quad.attributes.position; mg.attributes.uv = quad.attributes.uv;
+                const N = placedP.length;
+                mg.instanceCount = N;
+                const aPos = new Float32Array(N * 4), aMisc = new Float32Array(N * 4);
+                for (let i = 0; i < N; i++) {
+                  const q = placedP[i];
+                  aPos[i * 4] = q.x; aPos[i * 4 + 1] = q.y; aPos[i * 4 + 2] = q.z; aPos[i * 4 + 3] = q.r * MIST.scale * (0.8 + Math.random() * 0.5);
+                  aMisc[i * 4] = Math.random() * Math.PI * 2;        // obrót sprite'a
+                  aMisc[i * 4 + 1] = Math.random() * 6.28;           // faza dryfu
+                  aMisc[i * 4 + 2] = 0.7 + Math.random() * 0.6;      // jasność losowa
+                  aMisc[i * 4 + 3] = 0;
+                }
+                mg.setAttribute('aPos', new THREE.InstancedBufferAttribute(aPos, 4));
+                mg.setAttribute('aMisc', new THREE.InstancedBufferAttribute(aMisc, 4));
+                const mistMat = new THREE.ShaderMaterial({
+                  uniforms: {
+                    uTex: { value: mistTex }, uTime, uLight,
+                    uCrown: { value: (puffMat.uniforms.uCrown.value as THREE.Vector3) },
+                    uRad: { value: rMax },
+                    uLit: { value: toV3(PUFFS.lit) }, uMid: { value: toV3(PUFFS.mid) }, uShadow: { value: toV3(PUFFS.shadow) },
+                  },
+                  vertexShader: `
+                    attribute vec4 aPos; attribute vec4 aMisc;
+                    uniform float uTime, uRad; uniform vec3 uCrown, uLight;
+                    varying vec2 vUv; varying float vShade; varying float vBright; varying float vEdge;
+                    #define DRIFT ${MIST.drift.toFixed(3)}
+                    #define DSPEED ${MIST.driftSpeed.toFixed(3)}
+                    void main() {
+                      vec3 c = aPos.xyz;
+                      float r = aPos.w;
+                      // dryf: powolne krążenie każdego kłębka wokół swojego miejsca
+                      float ph = aMisc.y + uTime * DSPEED;
+                      c += vec3(cos(ph), 0.5 * sin(ph * 1.3), sin(ph * 0.8)) * r * DRIFT;
+                      // billboard
+                      vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+                      vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+                      float ca = cos(aMisc.x), sa = sin(aMisc.x);
+                      vec2 p = vec2(position.x * ca - position.y * sa, position.x * sa + position.y * ca) * r;
+                      vec3 w = c + camR * p.x + camU * p.y;
+                      // cieniowanie po bryle korony
+                      vec3 massN = normalize(vec3(c.x - uCrown.x, (c.y - uCrown.y) * 1.4, c.z - uCrown.z));
+                      vShade = dot(massN, normalize(uLight));
+                      vEdge = clamp(length(vec3(c.x - uCrown.x, (c.y - uCrown.y) * 1.4, c.z - uCrown.z)) / uRad, 0.0, 1.0);
+                      vBright = aMisc.z;
+                      vUv = uv;
+                      gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+                    }`,
+                  fragmentShader: `
+                    uniform sampler2D uTex; uniform vec3 uLit, uMid, uShadow;
+                    varying vec2 vUv; varying float vShade; varying float vBright; varying float vEdge;
+                    #define ALPHA ${MIST.alpha.toFixed(4)}
+                    #define GLOW ${MIST.glow.toFixed(3)}
+                    #define EDGE ${MIST.edge.toFixed(3)}
+                    void main() {
+                      float a = texture2D(uTex, vUv).a;
+                      float w = clamp((vShade + 0.4) / 1.4, 0.0, 1.0);
+                      vec3 col = w < 0.5 ? mix(uShadow, uMid, w * 2.0) : mix(uMid, uLit, (w - 0.5) * 2.0);
+                      float e = mix(1.0, vEdge, clamp(EDGE - 1.0, 0.0, 1.0));
+                      gl_FragColor = vec4(col * GLOW * vBright * e, a * ALPHA);   // additive: rgb × alfa + tło
+                    }`,
+                  transparent: true,
+                  depthWrite: false,
+                  depthTest: true,
+                  blending: THREE.AdditiveBlending,
+                });
+                const mist = new THREE.Mesh(mg, mistMat);
+                mist.frustumCulled = false;
+                mist.renderOrder = 2;
+                root.add(mist);
+              }
             }
 
             {
