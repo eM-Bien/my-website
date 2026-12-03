@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import s from './TreeScene.module.css';
 
 /**
@@ -116,7 +117,40 @@ const KEYS: Key[] = [
 ];
 
 // Korona: kwiaty sadzone w kodzie na wierzchołkach gałęzi modelu.
-const BLOSSOMS   = 38000;   // ile kart (2 trójkąty każda, jeden draw call); z kępami mniej = widać gałęzie
+const BLOSSOMS   = 5000;    // ile kart; od wejścia obłoków (PUFFS) kwiaty to rzadka posypka na sylwetce
+/**
+ * Korona z obłoków – kierunek "filmowa animacja" zamiast fotorealizmu.
+ * Zamiast dziesiątek tysięcy kwiatów: ~150 miękkich, nierównych brył
+ * (ikosfera + unia paru kul + szum), toon shading w trzech progach i rim
+ * w fuksji od strony światła. Kwiaty zostają jako rzadka posypka.
+ */
+const PUFFS = {
+  enabled: true,
+  count: 6500,         // ile obłoków; duże wyglądały topornie – dużo małych czyta się jak kępy kwiatów
+  size: 0.03,          // średni promień × wysokość drzewa
+  jitter: 0.4,         // rozrzut rozmiaru (±)
+  outerBoost: 0.3,     // obłoki na obrzeżu korony większe o tyle (× rad)
+  detail: 1,           // podział ikosfery (1 = 80 tri na obłok; przy tysiącach małych to wystarcza)
+  noise: 0.24,         // nierówność powierzchni
+  bands: [0.1, 0.72],  // progi toon po N·L: poniżej 1. = cień, między = półcień, powyżej = światło (wysoki 2. = wąska plama światła)
+  soft: 0.06,          // miękkość krawędzi progów
+  toon: 0.15,          // 0 = gładki gradient (jak w animacjach 3D), 1 = twarde progi (komiks)
+  wrap: 0.3,           // owinięcie światła (half-Lambert): wyżej = cień zaczyna się dalej za grzbietem
+  rim: 0.45,           // siła obwódki od strony światła
+  rimPow: 3.0,         // zwężenie obwódki (wyżej = cieńsza)
+  bottomDark: 0.35,    // ściemnienie spodu obłoku (udawane AO)
+  grain: 0.05,         // drobne ziarno, żeby płaskie plamy nie były plastikiem
+  massNormal: 0.55,    // ile normalnej całej korony w cieniowaniu (0 = każda kulka świeci osobno, 1 = jedna bryła)
+  depthDark: 0.55,     // ściemnienie obłoków w głębi korony (blisko jej środka)
+  tintVar: 0.08,       // losowa wariacja jasności per obłok
+  sway: 1.0,           // kołysanie na wietrze (× WIND)
+  minGap: 0.3,         // min odległość środków (× suma promieni) – mają na siebie nachodzić w zwartą masę
+  lit: 0.0, mid: 0.0, shadow: 0.0, rimCol: 0.0,   // nadpisywane niżej z palety
+};
+PUFFS.lit = hexMix(hexMix(PALETTE.pink, 0xffffff, 0.38), 0xffe0b0, 0.2);   // światło: jaśniejszy róż, lekko ciepły, bez bieli
+PUFFS.mid = hexMix(hexMix(PALETTE.pink, 0xffffff, 0.2), PALETTE.ink, 0.15);   // półcień: róż przygaszony granatem
+PUFFS.shadow = hexMix(hexMix(PALETTE.pink, PALETTE.ink, 0.7), 0x2a1050, 0.35);   // cień: głęboki chłodny fiolet
+PUFFS.rimCol = hexMix(PALETTE.pink, 0xffffff, 0.15);
 const PETAL_SIZE = 0.028;   // bok karty × wysokość drzewa
 const BLOSSOM_FROM = 0.34;  // od jakiej wysokości drzewa zaczyna się korona
 /**
@@ -208,6 +242,8 @@ const MOUNTAINS_3D = {
   lift: 1.9,         // ogólna jasność (1 = kolory palety bez zmian)
   sky: 0.45,         // ile światła z góry (nieba) łapią szczyty i zbocza
   depth: 0.8,        // rozwarstwienie pasm: bliższe ciemniejsze, dalsze jaśniejsze i w mgle
+  moonDip: 0.5,      // o ile obniżyć szczyty w stronę księżyca (0 = bez), żeby nie zasłaniały tarczy
+  moonDipWidth: 0.6, // szerokość tego obniżenia (rad)
 };
 // Chmury: drugi walec za górami, kształt liczony szumem w shaderze.
 const CLOUDS = false;       // chmury wyłączone: wchodziły na księżyc, a sufit pod nim ich nie uratował
@@ -815,6 +851,234 @@ function starTexture() {
 }
 
 
+/**
+ * Drzewo stylizowane (kierunek "Kung Fu Panda"): zamiast skanu z Blendera –
+ * pień i gałęzie generowane w kodzie z krzywych. Gruby, esowaty pień
+ * przechylony w jedną stronę, kilka długich konarów rozłożonych płasko jak
+ * parasol, z których najdłuższe idą w stronę przechyłu. Z tego wychodzą
+ * wierzchołki do sadzenia obłoków i kwiatów (spots) oraz końcówki gałęzi
+ * (tips, światełka) – reszta sceny nie wie, że to nie glb.
+ */
+const TREE_STYLIZED = {
+  enabled: true,
+  height: 10,          // wysokość pnia z konarami (jednostki sceny; model miał ~10)
+  trunkR: 0.62,        // promień pnia u podstawy
+  lean: -1.0,          // przechył czubka pnia w x (ujemne = w lewo kadru na starcie)
+  branches: 7,         // ile konarów
+  reach: 1.0,          // długość najdłuższego konaru × wysokość
+  flat: 1.05,          // wysokość końców konarów × wysokość: niska = płaski parasol
+  lowLimb: 0.85,       // długość niskiego konaru w stronę przechyłu × wysokość (0 = bez)
+  lowLimbAt: 0.58,     // skąd z pnia wychodzi niski konar (0..1 długości pnia)
+  top: 3,              // ile konarów idzie z czubka w górę (żeby na górze nie było łyso)
+  gnarl: 0.14,         // sękatość (falowanie promienia wzdłuż pnia)
+  bark: 0xb88a68,      // kolor kory (mnożony potem przez BARK_DARKEN)
+  rim: 0.1,            // obwódka na pniu i konarach (żeby sękatość była widoczna na ciemnym tle)
+  seed: 7,
+};
+function buildStylizedTree() {
+  const H = TREE_STYLIZED.height;
+  let seed = TREE_STYLIZED.seed;
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  // rampa toon: 3 progi – cień, półcień, światło
+  const ramp = new THREE.DataTexture(new Uint8Array([110, 110, 110, 255, 175, 175, 175, 255, 240, 240, 240, 255]), 3, 1);
+  ramp.minFilter = ramp.magFilter = THREE.NearestFilter;
+  ramp.needsUpdate = true;
+  const trunkMat = new THREE.MeshToonMaterial({ name: 'trunk', color: TREE_STYLIZED.bark, gradientMap: ramp });
+  const branchMat = new THREE.MeshToonMaterial({ name: 'branch', color: TREE_STYLIZED.bark, gradientMap: ramp });
+  // Rim: cienka jasna obwódka na krawędzi sylwetki – pień bez niej tonie
+  // w tle jako czarna plama, z nią widać sęki i kształt.
+  for (const m of [trunkMat, branchMat]) {
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uRimK = { value: TREE_STYLIZED.rim };
+      shader.uniforms.uRimC = { value: new THREE.Color(PALETTE.cyanSoft) };   // ciepła (kolor światła), nie róż – róż robił z pnia magentę
+      shader.fragmentShader = 'uniform float uRimK;\nuniform vec3 uRimC;\n' + shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `{
+          float rimF = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewPosition)), 0.0), 3.0);
+          outgoingLight += uRimC * rimF * uRimK;
+        }
+        #include <opaque_fragment>`);
+    };
+  }
+  const group = new THREE.Group();
+  const tips: number[][] = [];
+  const canopy: number[] = [];   // punkty na końcówkach gałęzi: tu rosną obłoki
+  const sample = (curve: THREE.Curve<THREE.Vector3>, from: number, n: number) => {
+    const p = new THREE.Vector3();
+    for (let i = 0; i < n; i++) { curve.getPointAt(from + (1 - from) * (i / Math.max(n - 1, 1)), p); canopy.push(p.x, p.y, p.z); }
+  };
+
+  /** Rura o zmiennym promieniu wzdłuż krzywej, z sękami. */
+  const tube = (pts: THREE.Vector3[], r0: number, r1: number, segs: number, radial: number, gnarl: number, mat: THREE.Material, name: string) => {
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+    const frames = curve.computeFrenetFrames(segs, false);
+    const pos: number[] = [], idx: number[] = [];
+    const p = new THREE.Vector3(), n = new THREE.Vector3();
+    const ph = rnd() * 10;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      curve.getPointAt(t, p);
+      const base = r0 + (r1 - r0) * Math.pow(t, 0.75);
+      for (let j = 0; j < radial; j++) {
+        const a = (j / radial) * Math.PI * 2;
+        // sęki: promień faluje wzdłuż i dookoła, mocniej przy podstawie
+        const g = 1 + gnarl * (1 - t * 0.6) * (0.5 * Math.sin(t * 19 + ph + a * 2) + 0.5 * Math.sin(t * 7.3 + a * 3 + ph * 2));
+        n.copy(frames.normals[i]).multiplyScalar(Math.cos(a)).addScaledVector(frames.binormals[i], Math.sin(a));
+        pos.push(p.x + n.x * base * g, p.y + n.y * base * g, p.z + n.z * base * g);
+      }
+    }
+    for (let i = 0; i < segs; i++) for (let j = 0; j < radial; j++) {
+      const a = i * radial + j, b = i * radial + (j + 1) % radial, c = (i + 1) * radial + j, d = (i + 1) * radial + (j + 1) % radial;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    group.add(mesh);
+    return curve;
+  };
+
+  // Pień: esowaty, u góry przechylony w stronę `lean`.
+  const L = TREE_STYLIZED.lean;
+  const trunkPts = [
+    new THREE.Vector3(0, -0.4, 0),
+    new THREE.Vector3(0.05 * -L, 0.12 * H, 0.02 * H),
+    new THREE.Vector3(0.18 * -L, 0.26 * H, -0.03 * H),
+    new THREE.Vector3(0.08 * L, 0.40 * H, 0.03 * H),
+    new THREE.Vector3(0.35 * L, 0.52 * H, 0.0),
+    new THREE.Vector3(0.75 * L, 0.62 * H, -0.02 * H),
+    new THREE.Vector3(1.25 * L, 0.70 * H, 0.0),
+  ];
+  const trunk = tube(trunkPts, TREE_STYLIZED.trunkR * 1.3, TREE_STYLIZED.trunkR * 0.3, 40, 14, TREE_STYLIZED.gnarl, trunkMat, 'trunk');
+  // korzenie: krótkie rury rozchodzące się od podstawy
+  for (let k = 0; k < 5; k++) {
+    const a = (k / 5) * Math.PI * 2 + rnd() * 0.6;
+    const len = H * (0.08 + rnd() * 0.06);
+    tube([
+      new THREE.Vector3(0, 0.25, 0),
+      new THREE.Vector3(Math.cos(a) * len * 0.5, 0.05, Math.sin(a) * len * 0.5),
+      new THREE.Vector3(Math.cos(a) * len, -0.35, Math.sin(a) * len),
+    ], TREE_STYLIZED.trunkR * 0.55, 0.04, 8, 8, 0.1, trunkMat, 'trunk_root');
+  }
+
+  // Konary: z górnej części pnia, rozłożone dookoła z przewagą strony
+  // przechyłu; najpierw w górę, potem płasko – końce na podobnej wysokości.
+  const up = new THREE.Vector3(0, 1, 0);
+  const nB = TREE_STYLIZED.branches;
+  for (let k = 0; k < nB; k++) {
+    const t0 = 0.62 + 0.36 * (k / (nB - 1)) + (rnd() - 0.5) * 0.05;
+    const start = trunk.getPointAt(Math.min(t0, 1));
+    const az = (k / nB) * Math.PI * 2 + (rnd() - 0.5) * 0.7;
+    const dir = new THREE.Vector3(Math.cos(az), 0, Math.sin(az));
+    // dłuższe w stronę przechyłu, krótsze po przeciwnej
+    const toward = Math.max(0, dir.x * Math.sign(L)) ;
+    const len = H * TREE_STYLIZED.reach * (0.6 + 0.4 * toward) * (0.85 + rnd() * 0.3);
+    const endY = H * TREE_STYLIZED.flat * (0.9 + rnd() * 0.15);
+    const rise = endY - start.y;
+    const pts = [
+      start.clone(),
+      start.clone().addScaledVector(dir, len * 0.3).addScaledVector(up, rise * 0.55 + len * 0.05),
+      start.clone().addScaledVector(dir, len * 0.65).addScaledVector(up, rise * 0.95),
+      start.clone().addScaledVector(dir, len).addScaledVector(up, rise * 0.9),
+    ];
+    const r0 = (TREE_STYLIZED.trunkR * 0.3 + (TREE_STYLIZED.trunkR * 1.3 - TREE_STYLIZED.trunkR * 0.3) * (1 - t0)) * 0.6;
+    const br = tube(pts, r0, 0.05, 26, 10, TREE_STYLIZED.gnarl * 0.7, branchMat, 'branch');
+    tips.push([pts[3].x, pts[3].y, pts[3].z]);
+    sample(br, 0.35, 16);
+    // odgałęzienia: 3 na konar, w bok i lekko w górę, potem płasko
+    for (let m = 0; m < 3; m++) {
+      const tt = 0.4 + 0.25 * m + (rnd() - 0.5) * 0.1;
+      const s0 = br.getPointAt(Math.min(tt, 0.95));
+      const tan = br.getTangentAt(Math.min(tt, 0.95)); tan.y = 0; tan.normalize();
+      const side = (m % 2 ? 1 : -1) * (0.5 + rnd() * 0.6);
+      const d2 = tan.clone().applyAxisAngle(up, side).normalize();
+      const l2 = len * (0.28 + rnd() * 0.18);
+      const p2 = [
+        s0.clone(),
+        s0.clone().addScaledVector(d2, l2 * 0.45).addScaledVector(up, l2 * 0.35),
+        s0.clone().addScaledVector(d2, l2).addScaledVector(up, l2 * 0.3),
+      ];
+      const sub = tube(p2, r0 * (0.55 - 0.1 * m), 0.03, 14, 8, 0.1, branchMat, 'branch_sub');
+      tips.push([p2[2].x, p2[2].y, p2[2].z]);
+      sample(sub, 0.2, 10);
+      // gałązki: dwie, krótkie – dają gęstość punktów pod obłoki
+      for (let q = 0; q < 2; q++) {
+        const s1 = p2[1].clone().lerp(p2[2], 0.3 + 0.5 * q);
+        const d3 = d2.clone().applyAxisAngle(up, (rnd() - 0.5) * 1.6).normalize();
+        const l3 = l2 * (0.35 + rnd() * 0.25);
+        const p3 = [s1.clone(), s1.clone().addScaledVector(d3, l3 * 0.5).addScaledVector(up, l3 * 0.4), s1.clone().addScaledVector(d3, l3).addScaledVector(up, l3 * 0.25)];
+        const twig = tube(p3, 0.05, 0.02, 8, 6, 0, branchMat, 'branch_twig');
+        tips.push([p3[2].x, p3[2].y, p3[2].z]);
+        sample(twig, 0.0, 6);
+      }
+    }
+  }
+  // Czubek: kilka konarów w górę i na boki z końcówki pnia, żeby korona
+  // miała kopułę, a nie dziurę nad pniem.
+  for (let k = 0; k < TREE_STYLIZED.top; k++) {
+    const start = trunk.getPointAt(0.97);
+    const az = (k / TREE_STYLIZED.top) * Math.PI * 2 + rnd() * 1.0;
+    const dir = new THREE.Vector3(Math.cos(az), 0, Math.sin(az));
+    const len = H * (0.28 + rnd() * 0.12);
+    const pts = [
+      start.clone(),
+      start.clone().addScaledVector(dir, len * 0.25).addScaledVector(up, len * 0.6),
+      start.clone().addScaledVector(dir, len * 0.6).addScaledVector(up, len * 0.95),
+      start.clone().addScaledVector(dir, len).addScaledVector(up, len * 1.05),
+    ];
+    const tb = tube(pts, TREE_STYLIZED.trunkR * 0.28, 0.04, 16, 8, 0.1, branchMat, 'branch_top');
+    tips.push([pts[3].x, pts[3].y, pts[3].z]);
+    sample(tb, 0.3, 8);
+    const s0 = tb.getPointAt(0.6);
+    const d2 = dir.clone().applyAxisAngle(up, (k % 2 ? 1 : -1) * 0.9);
+    const l2 = len * 0.5;
+    const p2 = [s0.clone(), s0.clone().addScaledVector(d2, l2 * 0.5).addScaledVector(up, l2 * 0.5), s0.clone().addScaledVector(d2, l2).addScaledVector(up, l2 * 0.6)];
+    const sub = tube(p2, 0.07, 0.03, 10, 6, 0, branchMat, 'branch_sub');
+    tips.push([p2[2].x, p2[2].y, p2[2].z]);
+    sample(sub, 0.2, 6);
+  }
+  sample(trunk, 0.94, 4);
+
+  // Niski, długi konar w stronę przechyłu – wychodzi z pnia w połowie
+  // wysokości, lekko w górę, potem opada i idzie płasko daleko w bok.
+  {
+    const start = trunk.getPointAt(TREE_STYLIZED.lowLimbAt);
+    const dir = new THREE.Vector3(Math.sign(L) || -1, 0, 0.18).normalize();
+    const len = H * TREE_STYLIZED.lowLimb;
+    const pts = [
+      start.clone(),
+      start.clone().addScaledVector(dir, len * 0.2).addScaledVector(up, H * 0.08),
+      start.clone().addScaledVector(dir, len * 0.5).addScaledVector(up, H * 0.11),
+      start.clone().addScaledVector(dir, len * 0.8).addScaledVector(up, H * 0.1),
+      start.clone().addScaledVector(dir, len).addScaledVector(up, H * 0.13),
+    ];
+    const r0 = TREE_STYLIZED.trunkR * 0.5;
+    const limb = tube(pts, r0, 0.05, 30, 10, TREE_STYLIZED.gnarl * 0.6, branchMat, 'branch_low');
+    tips.push([pts[4].x, pts[4].y, pts[4].z]);
+    sample(limb, 0.35, 18);
+    for (let m = 0; m < 4; m++) {
+      const tt = 0.45 + 0.17 * m;
+      const s0 = limb.getPointAt(tt);
+      const tan = limb.getTangentAt(tt); tan.y = 0; tan.normalize();
+      const d2 = tan.clone().applyAxisAngle(up, (m % 2 ? 1 : -1) * (0.6 + rnd() * 0.5)).normalize();
+      const l2 = len * (0.2 + rnd() * 0.12);
+      const p2 = [s0.clone(), s0.clone().addScaledVector(d2, l2 * 0.5).addScaledVector(up, l2 * 0.45), s0.clone().addScaledVector(d2, l2).addScaledVector(up, l2 * 0.35)];
+      const sub = tube(p2, r0 * 0.45, 0.03, 12, 8, 0.1, branchMat, 'branch_sub');
+      tips.push([p2[2].x, p2[2].y, p2[2].z]);
+      sample(sub, 0.3, 7);
+    }
+  }
+  return { scene: group, tips, height: H, canopy };
+}
+
 /** Motyl z dwóch par skrzydeł, miękkie krawędzie – pod additive świeci sam. */
 function butterflyTexture() {
   const S = 128;
@@ -1156,8 +1420,8 @@ export default function TreeScene({
     gltfLoader.setDRACOLoader(draco);
 
     Promise.all([
-      gltfLoader.loadAsync('/scene/tree.glb'),
-      fetch('/scene/tips.json').then((r) => r.json()),
+      TREE_STYLIZED.enabled ? Promise.resolve(null) : gltfLoader.loadAsync('/scene/tree.glb'),
+      TREE_STYLIZED.enabled ? Promise.resolve(null) : fetch('/scene/tips.json').then((r) => r.json()),
       // Płatek 3D z Blendera (public/scene/petal.glb): siatka z kolorem w
       // wierzchołkach (gradient + żyłki), bez tekstury. Brak pliku = płaskie
       // karty jak dotąd, scena się nie wywala.
@@ -1169,8 +1433,13 @@ export default function TreeScene({
         .then((arr) => (arr.some(Boolean) ? arr : gltfLoader.loadAsync('/scene/blossom.glb').then((g) => [g]).catch(() => [])))
         .then((arr) => arr.filter(Boolean) as { scene: THREE.Group }[]),
     ])
-      .then(([gltf, data, petalGltf, blossomGltfs]: [{ scene: THREE.Group }, { tips: number[][]; height: number }, { scene: THREE.Group } | null, { scene: THREE.Group }[]]) => {
+      .then(([gltf0, data0, petalGltf, blossomGltfs]: [{ scene: THREE.Group } | null, { tips: number[][]; height: number } | null, { scene: THREE.Group } | null, { scene: THREE.Group }[]]) => {
         if (disposed) return;
+        // Drzewo z kodu zamiast glb: ta sama struktura (scene + tips + height),
+        // więc dalej nic nie wie o zamianie.
+        const built = TREE_STYLIZED.enabled ? buildStylizedTree() : null;
+        const gltf = (built ? { scene: built.scene } : gltf0) as { scene: THREE.Group };
+        const data = (built ? { tips: built.tips, height: built.height } : data0) as { tips: number[][]; height: number };
 
         // Geometria płatka ustawiona jak PlaneGeometry (płaszczyzna XY,
         // wierzch w +Z), żeby wchodziła w to samo miejsce co karty: z Blendera
@@ -1223,7 +1492,8 @@ export default function TreeScene({
             // Końce gałęzi: po decymacji sterczą jako cienkie igły poza
             // koronę. Przycinamy je do obwiedni kwiatów (elipsoida) –
             // powyżej podstawy korony nic z gałęzi nie wystaje poza kwiaty.
-            if (/bark|branch/i.test(std.name) && !/trunk/i.test(std.name)) {
+            // (drzewo z kodu ma czyste końcówki i konar poza elipsoidą – bez przycinania)
+            if (!built && /bark|branch/i.test(std.name) && !/trunk/i.test(std.name)) {
               std.onBeforeCompile = (shader) => {
                 shader.uniforms.uEnv = { value: crownEnv };
                 shader.vertexShader = 'varying vec3 vWp;\n' + shader.vertexShader.replace(
@@ -1285,6 +1555,7 @@ export default function TreeScene({
         {
           let petalMap: THREE.Texture | null = null;
           const spots: number[] = [];
+          const puffSpots: number[] = built ? built.canopy : [];   // końcówki gałęzi pod obłoki
           const hide: THREE.Mesh[] = [];
 
           gltf.scene.updateWorldMatrix(true, true);
@@ -1298,6 +1569,7 @@ export default function TreeScene({
               return;
             }
             if (/trunk/i.test(m.name)) return; // na pniu kwiaty nie rosną
+            if (built) return;                 // drzewo z kodu: miejsca kwiatów daje generator (końcówki), nie siatka
             const pos = m.geometry.attributes.position;
             const v = new THREE.Vector3();
             for (let i = 0; i < pos.count; i++) {
@@ -1330,6 +1602,7 @@ export default function TreeScene({
             if (ratios.length && ratios[ratios.length >> 1] > 40) m.visible = false;
           });
 
+          if (built) spots.push(...built.canopy);
           for (const m of hide) m.visible = false;
           if (petalMap) petalMap = cleanPetalMap(petalMap);
           // Do przebiegu głębi pod napisem. Płatki z modelu i tak są ukryte;
@@ -1547,7 +1820,7 @@ export default function TreeScene({
               const h = PINK_HSL[0] + 0.02 + (Math.random() - 0.5) * 0.025;   // +0.02 = w fuksję (od czerwieni w stronę magenty)
               const sat = bud ? Math.min(1, PINK_HSL[1] * 1.1) : PINK_HSL[1] * (0.55 + 0.25 * dense);
               const lum = (bud ? PINK_HSL[2] * 0.85 : PINK_HSL[2] + 0.12 + 0.14 * dense) * light;
-              if (blossomGeo) tint.setHSL(h + (Math.random() - 0.5) * 0.04, sat * (0.4 + Math.random() * 0.35), Math.min(0.86, 0.36 + lum * 0.4 + Math.random() * 0.1));   // jaśniej: nowe kwiaty mają blady gradient jak sakura, ciemna tinta robiła z nich burak   // gradient jest w siatce; tinta robi różnice między kwiatami
+              if (blossomGeo) tint.setHSL(h + (Math.random() - 0.5) * 0.04, sat * (0.35 + Math.random() * 0.3), Math.min(0.86, 0.4 + lum * 0.35 + Math.random() * 0.1));   // trochę jaśniej niż obłoki, ale nie biało   // jaśniej: nowe kwiaty mają blady gradient jak sakura, ciemna tinta robiła z nich burak   // gradient jest w siatce; tinta robi różnice między kwiatami
               else tint.setHSL(h, sat, Math.min(0.92, lum));
               inst.setColorAt(slot, tint);
               counts[vi]++;
@@ -1560,6 +1833,206 @@ export default function TreeScene({
               inst.frustumCulled = false;      // bbox instancji i tak obejmuje całą koronę
               root.add(inst);
             });
+
+            // ── obłoki korony (PUFFS) ───────────────────────────────────
+            if (PUFFS.enabled) {
+              // Deterministyczne losowanie: cztery warianty kształtu wyglądają
+              // tak samo przy każdym wejściu, a sadzenie i tak jest losowe.
+              const seeded = (seed: number) => () => {
+                seed = (seed + 0x6d2b79f5) | 0;
+                let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+              };
+              const puffGeo = (seed: number, lobes: number, squash: number, amp: number) => {
+                const rnd = seeded(seed);
+                // ikosfera z three jest nieindeksowana (każdy trójkąt ma własne
+                // wierzchołki) – bez scalenia normalne wychodzą płaskie i obłok
+                // wygląda jak kryształ
+                const g = mergeVertices(new THREE.IcosahedronGeometry(1, PUFFS.detail));
+                const pos = g.attributes.position as THREE.BufferAttribute;
+                const centers: THREE.Vector3[] = [], radii: number[] = [];
+                for (let i = 0; i < lobes; i++) {
+                  centers.push(new THREE.Vector3(rnd() * 0.9 - 0.45, rnd() * 0.6 - 0.25, rnd() * 0.9 - 0.45));
+                  radii.push(0.55 + rnd() * 0.3);
+                }
+                const ox = rnd() * 50, oy = rnd() * 50, oz = rnd() * 50;
+                const d = new THREE.Vector3();
+                for (let i = 0; i < pos.count; i++) {
+                  d.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
+                  // promień w kierunku d: unia kul (najdalsze przecięcie) + szum
+                  let r = 0.6;
+                  for (let k = 0; k < lobes; k++) {
+                    const c = centers[k];
+                    const b = d.dot(c);
+                    const disc = b * b - (c.lengthSq() - radii[k] * radii[k]);
+                    if (disc > 0) r = Math.max(r, b + Math.sqrt(disc));
+                  }
+                  const nz = (noise3(d.x * 1.6 + ox, d.y * 1.6 + oy, d.z * 1.6 + oz) - 0.5) * 2 * amp
+                           + (noise3(d.x * 3.5 + oz, d.y * 3.5 + ox, d.z * 3.5 + oy) - 0.5) * amp * 0.7;
+                  const rr = r + nz;
+                  let y = d.y * rr * squash;
+                  if (y < 0) y *= 0.75;                       // spód płaski: obłok siedzi na gałęzi
+                  pos.setXYZ(i, d.x * rr, y, d.z * rr);
+                }
+                g.computeVertexNormals();
+                return g;
+              };
+              const puffGeos = [
+                puffGeo(11, 3, 0.8, PUFFS.noise), puffGeo(23, 4, 0.7, PUFFS.noise * 1.3),
+                puffGeo(37, 2, 0.85, PUFFS.noise * 0.9), puffGeo(51, 4, 0.72, PUFFS.noise * 1.5),
+              ];
+              const toV3 = (hex: number) => new THREE.Vector3(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255);
+              const puffMat = new THREE.ShaderMaterial({
+                uniforms: {
+                  uTime, uLight,
+                  uWind: { value: treeHeight * WIND * PUFFS.sway },
+                  uH: { value: treeHeight },
+                  uCrown: { value: new THREE.Vector3() },   // środek korony (ustawiany po sadzeniu)
+                  uLit: { value: toV3(PUFFS.lit) }, uMid: { value: toV3(PUFFS.mid) },
+                  uShadow: { value: toV3(PUFFS.shadow) }, uRimCol: { value: toV3(PUFFS.rimCol) },
+                },
+                vertexShader: `
+                  uniform float uTime, uWind, uH;
+                  uniform vec3 uCrown;
+                  varying vec3 vN;        // normalna w świecie
+                  varying vec3 vW;        // pozycja w świecie
+                  varying float vLocalY;  // -1..1 w obiekcie: spód/wierzch obłoku
+                  varying float vTint;    // jasność per obłok (głębia korony + losowość)
+                  #define MASS ${PUFFS.massNormal.toFixed(3)}
+                  void main() {
+                    vLocalY = position.y;
+                    vec3 p = position;
+                    mat3 im = mat3(instanceMatrix);
+                    vec3 iPos = instanceMatrix[3].xyz;
+                    // Normalna kulki zmieszana z normalną korony jako całości
+                    // (kierunek od środka korony): światło kładzie się na
+                    // kopule jak na jednej bryle, a nie na każdej kulce osobno.
+                    vec3 massN = normalize(vec3(iPos.x - uCrown.x, (iPos.y - uCrown.y) * 1.4, iPos.z - uCrown.z));
+                    vec3 nW = normalize(mix(normalize(mat3(modelMatrix) * (im * normal)), massN, MASS));
+                    #ifdef USE_INSTANCING_COLOR
+                      vTint = instanceColor.r;
+                    #else
+                      vTint = 1.0;
+                    #endif
+                    vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
+                    // kołysanie jak kwiaty: ta sama faza po pozycji, więc obłok
+                    // i kwiaty na nim płyną razem
+                    float ph = iPos.x * 0.7 + iPos.z * 0.9 + iPos.y * 0.3;
+                    float g = smoothstep(0.15, 1.0, iPos.y / uH);
+                    float sx = sin(uTime * 1.1 + ph) + 0.4 * sin(uTime * 2.3 + ph * 1.7);
+                    float sz = cos(uTime * 0.9 + ph * 1.3);
+                    wp.xyz += vec3(sx, sx * 0.25, sz * 0.7) * (uWind * g);
+                    vN = nW; vW = wp.xyz;
+                    gl_Position = projectionMatrix * viewMatrix * wp;
+                  }`,
+                fragmentShader: `
+                  uniform vec3 uLight, uLit, uMid, uShadow, uRimCol;
+                  varying vec3 vN; varying vec3 vW; varying float vLocalY; varying float vTint;
+                  #define B0 ${PUFFS.bands[0].toFixed(3)}
+                  #define B1 ${PUFFS.bands[1].toFixed(3)}
+                  #define SOFT ${PUFFS.soft.toFixed(3)}
+                  #define RIM ${PUFFS.rim.toFixed(3)}
+                  #define RIMPOW ${PUFFS.rimPow.toFixed(2)}
+                  #define BOTTOM ${PUFFS.bottomDark.toFixed(3)}
+                  #define GRAIN ${PUFFS.grain.toFixed(3)}
+                  #define TOON ${PUFFS.toon.toFixed(3)}
+                  #define WRAP ${PUFFS.wrap.toFixed(3)}
+                  void main() {
+                    vec3 n = normalize(vN);
+                    float nl = dot(n, normalize(uLight));
+                    // Gładko: owinięty Lambert → cień/półcień/światło jednym
+                    // ciągłym gradientem. Twardo: trzy progi. TOON miesza oba.
+                    float w = clamp((nl + WRAP) / (1.0 + WRAP), 0.0, 1.0);
+                    vec3 smoothCol = w < 0.5 ? mix(uShadow, uMid, w * 2.0) : mix(uMid, uLit, (w - 0.5) * 2.0);
+                    float t1 = smoothstep(B0 - SOFT, B0 + SOFT, nl);
+                    float t2 = smoothstep(B1 - SOFT, B1 + SOFT, nl);
+                    vec3 toonCol = mix(mix(uShadow, uMid, t1), uLit, t2);
+                    vec3 col = mix(smoothCol, toonCol, TOON);
+                    // spód ciemniejszy: udawane zacienienie od własnej bryły
+                    col *= 1.0 - BOTTOM * (1.0 - smoothstep(-1.0, 0.6, vLocalY));
+                    // głębia korony + losowy odcień (z instanceColor.r)
+                    col = mix(uShadow * 0.8, col, vTint);
+                    // obwódka: cienka, od strony światła, na krawędzi sylwetki
+                    vec3 v = normalize(cameraPosition - vW);
+                    float f = pow(1.0 - max(dot(n, v), 0.0), RIMPOW);
+                    float side = smoothstep(-0.2, 0.6, nl);
+                    col += uRimCol * f * side * RIM;
+                    // ziarno po pozycji: płaska plama bez niego wygląda na plastik
+                    float gr = fract(sin(dot(floor(vW * 90.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+                    col *= 1.0 - GRAIN * 0.5 + GRAIN * gr;
+                    gl_FragColor = vec4(col, 1.0);
+                  }`,
+              });
+              const per = Math.ceil(PUFFS.count / puffGeos.length);
+              const puffInsts = puffGeos.map((g) => new THREE.InstancedMesh(g, puffMat, per));
+              const puffCounts = puffInsts.map(() => 0);
+              const placedP: { x: number; y: number; z: number; r: number; slot?: number; vi?: number }[] = [];
+              const pd = new THREE.Object3D();
+              let pTries = 0;
+              while (placedP.length < PUFFS.count && pTries < PUFFS.count * 30) {
+                pTries++;
+                if (puffSpots.length) {
+                  // drzewo z kodu: tylko końcówki gałęzi – konary mają zostać widoczne
+                  const k = ((Math.random() * (puffSpots.length / 3)) | 0) * 3;
+                  base.set(puffSpots[k], puffSpots[k + 1], puffSpots[k + 2]);
+                  const sp = treeHeight * PUFFS.size * 4.6;   // rozrzut w jednostkach ~ jak przy większych obłokach, żeby masa korony została
+                  base.x += (Math.random() - 0.5) * sp; base.y += (Math.random() - 0.35) * sp * 0.9; base.z += (Math.random() - 0.5) * sp;
+                } else {
+                  const k = pickSpot(); base.set(spots[k], spots[k + 1], spots[k + 2]);
+                  const t = (base.y - crownBase) / Math.max(crownTop - crownBase, 1e-3);
+                  const rad0 = Math.hypot(base.x, base.z) / Math.max(crownR, 1e-3);
+                  const w = 1 + CROWN.widen * (1 - 0.6 * t) * rad0;
+                  base.x *= w; base.z *= w;
+                  base.y -= CROWN.droop * treeHeight * rad0 * rad0;
+                }
+                const rad = Math.hypot(base.x, base.z) / Math.max(crownR, 1e-3);
+                const r = treeHeight * PUFFS.size * (1 + (Math.random() - 0.5) * 2 * PUFFS.jitter) * (1 + PUFFS.outerBoost * rad);
+                // nie dublujemy obłoków w jednym miejscu – lepiej mniej, a czytelnie
+                let ok = true;
+                for (const q of placedP) {
+                  const dd = Math.hypot(q.x - base.x, q.y - base.y, q.z - base.z);
+                  if (dd < (q.r + r) * PUFFS.minGap) { ok = false; break; }
+                }
+                if (!ok) continue;
+                placedP.push({ x: base.x, y: base.y, z: base.z, r });
+                const vi = (Math.random() * puffInsts.length) | 0;
+                const inst = puffInsts[vi];
+                if (puffCounts[vi] >= inst.count) continue;
+                pd.position.copy(base);
+                pd.rotation.set((Math.random() - 0.5) * 0.5, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.5);
+                pd.scale.setScalar(r);
+                pd.updateMatrix();
+                inst.setMatrixAt(puffCounts[vi], pd.matrix);
+                placedP[placedP.length - 1].slot = puffCounts[vi]; placedP[placedP.length - 1].vi = vi;
+                puffCounts[vi]++;
+              }
+              // Środek i zasięg korony z posadzonych obłoków; głębia = jak
+              // blisko środka (w rzucie poziomym i w pionie) stoi obłok.
+              const cc = new THREE.Vector3();
+              for (const q of placedP) cc.add(new THREE.Vector3(q.x, q.y, q.z));
+              if (placedP.length) cc.multiplyScalar(1 / placedP.length);
+              let rMax = 1e-3;
+              for (const q of placedP) rMax = Math.max(rMax, Math.hypot(q.x - cc.x, (q.y - cc.y) * 1.4, q.z - cc.z));
+              (puffMat.uniforms.uCrown.value as THREE.Vector3).copy(cc);
+              const pc = new THREE.Color();
+              for (const q of placedP) {
+                if (q.slot === undefined || q.vi === undefined) continue;
+                const d = Math.hypot(q.x - cc.x, (q.y - cc.y) * 1.4, q.z - cc.z) / rMax;   // 0 środek … 1 obrzeże
+                const depth = 1 - Math.pow(d, 1.5);
+                const tint = (1 - PUFFS.depthDark * depth) * (1 + (Math.random() - 0.5) * 2 * PUFFS.tintVar);
+                pc.setRGB(Math.min(1, Math.max(0, tint)), 0, 0);
+                puffInsts[q.vi].setColorAt(q.slot, pc);
+              }
+              puffInsts.forEach((inst, i) => {
+                inst.count = puffCounts[i];
+                inst.instanceMatrix.needsUpdate = true;
+                if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+                inst.frustumCulled = false;
+                inst.layers.enable(LAYER_OCCLUDER);
+                root.add(inst);
+              });
+            }
 
             {
               const bb = new THREE.Box3().setFromObject(gltf.scene);
@@ -1784,11 +2257,22 @@ export default function TreeScene({
                     uSkyCol: { value: new THREE.Color(PALETTE.cyanSoft) },
                     uH: { value: mR2 * 0.2 * MOUNTAINS_3D.height },
                     uWaterY: { value: waterY },
+                    uDipDir: { value: new THREE.Vector2(0, 0) },   // kierunek (xz) na księżyc ze startu; (0,0) = bez obniżenia
                   },
                   vertexShader: `
+                    uniform vec2 uDipDir;
+                    uniform float uWaterY;
+                    #define DIP ${MOUNTAINS_3D.moonDip.toFixed(3)}
+                    #define DIPW ${Math.cos(MOUNTAINS_3D.moonDipWidth).toFixed(4)}
                     varying vec3 vN, vW;
                     void main() {
                       vec4 w = modelMatrix * vec4(position, 1.0);
+                      // szczyty w stronę księżyca niższe: skalujemy wysokość nad wodą
+                      if (length(uDipDir) > 0.5 && w.y > uWaterY) {
+                        float a = dot(normalize(w.xz), uDipDir);
+                        float k = 1.0 - DIP * smoothstep(DIPW, 1.0, a);
+                        w.y = uWaterY + (w.y - uWaterY) * k;
+                      }
                       vW = w.xyz;
                       vN = normalize(mat3(modelMatrix) * normal);
                       gl_Position = projectionMatrix * viewMatrix * w;
@@ -3034,6 +3518,12 @@ export default function TreeScene({
         }
         if (mountainMat) {
           (mountainMat.uniforms.uMoonDir.value as THREE.Vector3).set(Math.sin(az), 0.35, Math.cos(az));
+          // obniżenie gór pod księżycem: kierunek z pierwszej klatki, potem
+          // stały – góry nie mogą falować razem z wędrówką księżyca
+          if (!mountainMat.userData.dipSet) {
+            mountainMat.userData.dipSet = true;
+            (mountainMat.uniforms.uDipDir.value as THREE.Vector2).set(Math.sin(az), Math.cos(az));
+          }
           mountainMat.uniforms.uMoonVis.value = vis;
         }
       }
