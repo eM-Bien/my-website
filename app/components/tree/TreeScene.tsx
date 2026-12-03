@@ -126,7 +126,7 @@ const BLOSSOMS   = 5000;    // ile kart; od wejścia obłoków (PUFFS) kwiaty to
  */
 const PUFFS = {
   enabled: true,
-  count: 6500,         // ile obłoków; duże wyglądały topornie – dużo małych czyta się jak kępy kwiatów
+  count: 8000,         // ile obłoków; duże wyglądały topornie – dużo małych czyta się jak kępy kwiatów
   size: 0.03,          // średni promień × wysokość drzewa
   jitter: 0.4,         // rozrzut rozmiaru (±)
   outerBoost: 0.3,     // obłoki na obrzeżu korony większe o tyle (× rad)
@@ -911,6 +911,12 @@ function buildStylizedTree() {
   const sample = (curve: THREE.Curve<THREE.Vector3>, from: number, n: number) => {
     const p = new THREE.Vector3();
     for (let i = 0; i < n; i++) { curve.getPointAt(from + (1 - from) * (i / Math.max(n - 1, 1)), p); canopy.push(p.x, p.y, p.z); }
+    // końcówka dostaje drugą porcję punktów (ostatnie 25 % długości, 2× gęściej)
+    // – bez tego czubki gałęzi wystają łyso poza kępy
+    const extra = Math.max(3, Math.round(n * 0.6));
+    for (let i = 0; i < extra; i++) { curve.getPointAt(0.75 + 0.25 * (i / Math.max(extra - 1, 1)), p); canopy.push(p.x, p.y, p.z); }
+    curve.getPointAt(1, p);
+    for (let i = 0; i < 3; i++) canopy.push(p.x, p.y, p.z);   // sam koniec ×3
   };
 
   /** Rura o zmiennym promieniu wzdłuż krzywej, z sękami. */
